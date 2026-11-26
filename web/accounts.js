@@ -16,10 +16,55 @@
     node.addEventListener('close', () => node.remove());
     document.body.append(node); node.showModal(); return node;
   }
+  function accountSection(title) {
+    const block = document.createElement('div'); block.className = 'rd-account-section';
+    const heading = document.createElement('h2'); heading.textContent = title; block.append(heading); return block;
+  }
+  function layoutAccount(content, status) {
+    const nodes = Array.from(content.children);
+    const auth = accountSection('FastCAS 认证'), details = accountSection('修改信息');
+    const banner = document.createElement('p'); banner.setAttribute('role', 'status');
+    banner.textContent = status?.link?.state === 'active' ? '已通过 FastCAS 认证' : status?.link ? '认证待完成' : status ? '尚未绑定 FastCAS' : '此实例未启用 FastCAS';
+    if (status?.link) banner.className = 'rd-account-banner';
+    auth.append(banner);
+    nodes.forEach((node, index) => { if (status && index === 2) return; details.append(node); });
+    details.querySelectorAll('input').forEach(input => input.classList.add('fastui-input'));
+    details.querySelectorAll('button').forEach(button => button.classList.add('fastui-button'));
+    content.replaceChildren(auth, details);
+  }
+  function installAccountMenu(controls, account) {
+    const actions = Array.from(controls.children);
+    controls.className = 'rd-account-menu';
+    const trigger = document.createElement('button'); trigger.type = 'button'; trigger.className = 'fastui-button fastui-button--quiet rd-account-trigger';
+    trigger.setAttribute('aria-label', '账号菜单'); trigger.setAttribute('aria-haspopup', 'menu'); trigger.setAttribute('aria-expanded', 'false');
+    const avatar = document.createElement('span'); avatar.className = 'rd-account-avatar'; avatar.textContent = Array.from(account.name || account.email)[0]; avatar.setAttribute('aria-hidden', 'true'); trigger.append(avatar);
+    const menu = document.createElement('div'); menu.className = 'rd-account-popover'; menu.id = 'fastlabs-account-menu'; menu.setAttribute('role', 'menu'); menu.setAttribute('aria-label', '账号菜单'); menu.setAttribute('popover', 'manual'); trigger.setAttribute('aria-controls', menu.id);
+    const identity = document.createElement('div'); identity.className = 'rd-account-identity';
+    const name = document.createElement('strong'); name.textContent = account.name;
+    const email = document.createElement('small'); email.textContent = account.email; identity.append(name, email); menu.append(identity);
+    actions.forEach(button => { button.className = 'fastui-button fastui-button--quiet rd-account-action'; button.setAttribute('role', 'menuitem'); if (button.hasAttribute('data-logout')) button.classList.add('rd-account-danger'); menu.append(button); });
+    let timer;
+    const show = () => { clearTimeout(timer); menu.showPopover(); const box = trigger.getBoundingClientRect(); menu.style.left = `${Math.max(8, Math.min(box.left, innerWidth - 248))}px`; menu.style.top = `${box.bottom}px`; trigger.setAttribute('aria-expanded', 'true'); };
+    const hide = () => { clearTimeout(timer); menu.hidePopover(); trigger.setAttribute('aria-expanded', 'false'); };
+    trigger.onclick = show;
+    controls.onpointerenter = e => { if (e.pointerType === 'mouse') show(); };
+    controls.onpointerleave = e => { if (e.pointerType === 'mouse') timer = setTimeout(() => { if (!controls.contains(document.activeElement)) hide(); }, 180); };
+    menu.onpointerenter = () => clearTimeout(timer);
+    menu.onpointerleave = () => { timer = setTimeout(hide, 180); };
+    trigger.onkeydown = e => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); show(); actions[e.key === 'ArrowUp' ? actions.length - 1 : 0].focus(); } };
+    controls.onkeydown = e => { if (e.key === 'Escape') { e.stopPropagation(); hide(); trigger.focus(); } };
+    menu.onkeydown = e => { const i = actions.indexOf(document.activeElement); const next = e.key === 'Home' ? 0 : e.key === 'End' ? actions.length - 1 : e.key === 'ArrowDown' ? (i + 1) % actions.length : e.key === 'ArrowUp' ? (i + actions.length - 1) % actions.length : -1; if (next >= 0) { e.preventDefault(); actions[next].focus(); } };
+    menu.addEventListener('click', e => { if (e.target.closest('[role="menuitem"]')) { hide(); trigger.focus(); } }, true);
+    controls.onfocusout = e => { if (!controls.contains(e.relatedTarget)) hide(); };
+    document.addEventListener('pointerdown', e => { if (!controls.contains(e.target)) hide(); });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') hide(); });
+    controls.replaceChildren(trigger, menu);
+    document.querySelector('.brand').append(controls);
+  }
   async function showAccount(info) {
     const node = dialog('账号设置'), content = node.querySelector('[data-content]'), problem = node.querySelector('[role=alert]');
     content.innerHTML = `<p>${escape(window.fastlabAccount.name)} · ${escape(window.fastlabAccount.email)}</p><p>${window.fastlabAccount.role === 'admin' ? '管理员' : '用户'}</p>`;
-    if (!info.fastcas) return;
+    if (!info.fastcas) { layoutAccount(content, null); return; }
     try {
       const status = await request('/api/auth/fastcas/status');
       content.insertAdjacentHTML('beforeend', `<p>${status.link ? '绑定状态：'+escape(status.link.state) : '尚未绑定 FastCAS'}</p><form><label>本地密码<input name="password" type="password" autocomplete="current-password" required></label><button class="primary-button">${status.link ? '解除认证' : '绑定 FastCAS'}</button></form>${status.link?.state === 'prepared' ? '<button data-reconcile>重试认证</button>' : ''}<p>FastCAS 管理员认证后会自动获得平台管理员权限。</p>`);
@@ -30,6 +75,7 @@
       };
       const retry = content.querySelector('[data-reconcile]');
       if (retry) retry.onclick = async () => { try { await request('/api/auth/fastcas/reconcile','POST',{}); node.close(); await showAccount(info); } catch(e) { error(problem,e); } };
+      layoutAccount(content, status);
     } catch (e) { error(problem,e); }
   }
   async function showUsers() {
@@ -94,7 +140,8 @@
     }
     const controls=document.createElement('div'); controls.className='account-controls';
     controls.innerHTML=`<button data-account>账号设置</button>${window.fastlabAccount.role==='admin'?'<button data-users>用户管理</button>':''}<button data-logout>退出登录</button>`;
-    document.querySelector('.sidebar').append(controls);
+    installAccountMenu(controls, window.fastlabAccount);
+    controls.querySelector('[data-account]').textContent = 'CAS 认证';
     controls.querySelector('[data-account]').onclick=()=>void showAccount(info);
     if (controls.querySelector('[data-users]')) controls.querySelector('[data-users]').onclick=()=>void showUsers();
     controls.querySelector('[data-logout]').onclick=async()=>{await request('/api/auth/logout','POST',{});location.assign('/');};
