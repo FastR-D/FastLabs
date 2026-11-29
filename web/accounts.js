@@ -144,7 +144,7 @@
     controls.querySelector('[data-account]').textContent = 'CAS 认证';
     controls.querySelector('[data-account]').onclick=()=>void showAccount(info);
     if (controls.querySelector('[data-users]')) controls.querySelector('[data-users]').onclick=()=>void showUsers();
-    controls.querySelector('[data-logout]').onclick=async()=>{await request('/api/auth/logout','POST',{});location.assign('/');};
+    controls.querySelector('[data-logout]').onclick=async()=>{await request('/api/auth/logout','POST',{});window.fastlabAccount=null;location.assign('/');};
     return true;
   })().catch(e => { document.querySelector('#main-content').textContent=e.message; return false; });
 })();

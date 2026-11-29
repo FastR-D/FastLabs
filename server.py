@@ -3670,6 +3670,8 @@ class FastLab:
         os.replace(str(temporary), str(path))
 
     def shutdown(self):
+        if self.web_accounts.telemetry:
+            self.web_accounts.telemetry.close()
         with self.thread_lock:
             self.shutting_down = True
         self.agent_gate.wake_all()
@@ -3948,6 +3950,8 @@ class FastLabHandler(BaseHTTPRequestHandler):
         if (self.app.web_accounts.enabled and getattr(self, 'account', None) and self.command == 'POST'
                 and urlparse(self.path).path.startswith('/api/tasks') and 200 <= status < 300):
             self.app.web_accounts.own_task(self.account, payload)
+            if urlparse(self.path).path == '/api/tasks':
+                self.app.web_accounts.record_activity(self.account, 'tasks_created', resource_id=str(payload.get('id', '')))
         encoded = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")

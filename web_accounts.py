@@ -9,6 +9,7 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from http.cookies import SimpleCookie
+from activity_telemetry import FastCASTelemetryReporter
 from urllib.parse import parse_qs, urlparse
 
 
@@ -42,6 +43,7 @@ def password_matches(value, encoded):
 
 class WebAccounts:
     def __init__(self, store, sdk=None):
+        self.telemetry = None
         self.store = store
         self.origin = os.environ.get('FASTLAB_PUBLIC_URL', '').strip().rstrip('/')
         self.enabled = bool(self.origin)
@@ -85,6 +87,18 @@ class WebAccounts:
             user = self.prepare(dict(email=bootstrap_email, password=bootstrap_password, name='管理员', role='admin'))
             with self.write() as db:
                 self.insert(db, user)
+
+        self.telemetry = FastCASTelemetryReporter(subject_resolver=self.telemetry_subject)
+
+    def telemetry_subject(self, user_id, issuer, client_id):
+        if issuer != self.issuer or client_id != self.client_id:
+            return None
+        link = self.one("SELECT l.subject FROM web_cas_links l JOIN web_users u ON u.id=l.user_id WHERE l.issuer=? AND l.user_id=? AND l.state='active' AND u.status='active'", (issuer, user_id))
+        return link['subject'] if link else None
+
+    def record_activity(self, session, metric, value=1, **kwargs):
+        if self.telemetry and session:
+            self.telemetry.emit(session['user_id'], metric, value, **kwargs)
 
     @contextmanager
     def write(self):
@@ -417,6 +431,13 @@ class WebAccounts:
             return True
         if not session:
             raise AccountError(401, '请先登录')
+        if path == '/api/telemetry/activity' and handler.command == 'POST':
+            body = handler.read_json()
+            if not isinstance(body, dict) or body.get('metric_type') != 'active_seconds' or type(body.get('value')) is not int or not 1 <= body['value'] <= 300:
+                raise AccountError(400, '活动指标无效')
+            self.record_activity(session, 'active_seconds', body['value'])
+            handler.json_response(202, {'ok': True})
+            return False
         if path == '/api/auth/me' and handler.command == 'GET':
             user = self.public({**session, 'id': session['user_id']})
             handler.json_response(200, {**user, 'csrf': session['csrf']})

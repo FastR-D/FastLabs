@@ -24,7 +24,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install --target vendor -r requirements.txt -r requirements-fastcas.txt
-      - run: cp web_accounts.py vendor/web_accounts.py
+      - run: cp web_accounts.py activity_telemetry.py vendor/
       - run: python -m pip install pytest
       - run: python -m pytest tests -q
         env:

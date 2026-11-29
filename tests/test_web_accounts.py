@@ -87,12 +87,20 @@ def test_hosted_http_admin_and_task_isolation(tmp_path, monkeypatch):
         with httpx.Client(base_url=accounts.origin, trust_env=False) as client:
             assert client.get('/api/health').status_code == 200
             assert client.get('/api/tasks').status_code == 401
+            assert client.post('/api/telemetry/activity', json={'metric_type':'active_seconds','value':7}).status_code in {401,403}
             csrf = client.get('/api/auth/session-init').json()['csrf']
             client.headers.update({'Origin':accounts.origin,'X-CSRF-Token':csrf})
             assert client.post('/api/auth/register', json={}).status_code == 403
             result = client.post('/api/auth/login', json={'email':admin['email'],'password':'admin-password-long'})
             assert result.status_code == 200
             client.headers['X-CSRF-Token'] = result.json()['csrf']
+            recorded = []
+            accounts.telemetry = SimpleNamespace(emit=lambda *args, **kwargs: recorded.append((args, kwargs)))
+            assert client.post('/api/telemetry/activity', json={'metric_type':'active_seconds','value':7,'subject':'forged'}).status_code == 202
+            assert recorded[0][0] == (admin['id'], 'active_seconds', 7)
+            assert client.post('/api/telemetry/activity', json={'metric_type':'active_seconds','value':301}).status_code == 400
+            assert client.post('/api/telemetry/activity', json={'metric_type':'tasks_created','value':1}).status_code == 400
+            assert len(recorded) == 1
             data = dict(email='member@example.test', name='Member', password='member-password-long', reason='Onboarding')
             response = client.post('/api/admin/users', json=data)
             assert response.status_code == 201 and 'set-cookie' not in response.headers and 'password' not in response.json()
