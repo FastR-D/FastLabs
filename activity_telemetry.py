@@ -146,7 +146,8 @@ class FastCASTelemetryReporter:
                 return
             request = urllib.request.Request(
                 self._url, data=json.dumps({"events": events}).encode("utf-8"), method="POST",
-                headers={"Content-Type": "application/json", "Authorization": self._authorization},
+                headers={"Content-Type": "application/json", "Authorization": self._authorization,
+                         "X-FastCAS-Activity-Aggregation": "daily"},
             )
             with self._opener.open(request, timeout=self.TIMEOUT):
                 pass
