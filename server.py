@@ -3784,6 +3784,7 @@ class FastLabHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(script)))
                 self.end_headers()
                 self.wfile.write(script)
+                return
             if path == "/api/repositories":
                 return self.json_response(200, {"repositories": self.app.list_repositories()})
             if path == "/api/help/feishu":

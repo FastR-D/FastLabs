@@ -193,3 +193,22 @@ def test_opt_in_text_model_and_advice_are_separate_requests(tmp_path, monkeypatc
         finally:
             model.shutdown()
             thread.join()
+
+
+
+def test_downloaded_reporter_is_one_complete_http_response(tmp_path, monkeypatch):
+    import socket
+    from pathlib import Path
+    from urllib.parse import urlsplit
+    from lab_research import report_experiment
+
+    # A regular client stops at Content-Length and misses a second response.
+    with serve(tmp_path, monkeypatch) as (origin, _):
+        address = urlsplit(origin)
+        with socket.create_connection((address.hostname, address.port), timeout=4) as sock:
+            sock.sendall((f"GET /api/research/report-client HTTP/1.0\r\nHost: {address.netloc}\r\n"
+                          "Connection: close\r\n\r\n").encode("ascii"))
+            with sock.makefile("rb") as stream:
+                head, body = stream.read().split(b"\r\n\r\n", 1)
+    assert b" 200 " in head and b'filename="report_experiment.py"' in head
+    assert body == Path(report_experiment.__file__).read_bytes()
