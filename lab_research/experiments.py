@@ -35,6 +35,10 @@ def round_decimal(value, digits):
     return value.quantize(Decimal(1).scaleb(-digits), rounding=ROUND_HALF_UP)
 
 
+def grouping(row):
+    return row["protocol"], row["metric"]
+
+
 def compare(rows):
     sets = defaultdict(list)
     for row in rows:
@@ -45,6 +49,7 @@ def compare(rows):
         complete = len(diffs) == len(group)
         results.append({
             "project": project, "protocol": protocol, "metric": metric, "total": len(group),
+            "sample": group[0]["id"],
             "confirmed": len(diffs), "positive": sum(d > 0 for d in diffs),
             "negative": sum(d < 0 for d in diffs),
             "mean": fixed(sum(diffs) / len(diffs)) if complete else None,
@@ -72,19 +77,20 @@ def import_csv(ledger, project, body):
     reader = csv.DictReader(io.StringIO(source, newline=""), strict=True)
     keys = {tuple(row[key] for key in IDENTITY) for row in ledger.all("experiments", project)}
     count = 0
+    touched = set()
     try:
         if reader.fieldnames != CSV_FIELDS:
             raise ValueError("CSV 首行必须为 " + ",".join(CSV_FIELDS))
         for row in reader:
             if count >= 300 or None in row or None in row.values():
                 raise ValueError("请检查列数，每次最多导入 300 组。")
-            record(ledger, project, row, known=keys)
+            touched.add(grouping(record(ledger, project, row, known=keys)))
             count += 1
     except (csv.Error, ValueError) as exc:
         raise ValueError(f"CSV 第 {reader.line_num} 行未导入，整批已撤回。{exc}") from exc
     if not count:
         raise ValueError("CSV 缺少实验记录。")
-    return {"count": count}
+    return count, touched
 
 
 def record(ledger, project, body, previous=None, known=None, observed=""):
@@ -107,7 +113,15 @@ def record(ledger, project, body, previous=None, known=None, observed=""):
     values.update(status=status, source=field(body, "source", 500), observed=observed,
                   progress=field(body, "progress", 400, False), confirmed=False,
                   baseline=number(body.get("baseline")), result=number(body.get("result")))
-    return ledger.put("experiments", values, f"{values['group']} · {STATES[status]}",
+    # Preserve every observation as a revision without flooding reports with heartbeats.
+    message = f"{values['group']} · {STATES[status]}"
+    if observed and previous:
+        values["silenceMinutes"] = previous.get("silenceMinutes", 30)
+        if previous["observed"] and status == previous["status"]:
+            message = ""
+    else:
+        values["silenceMinutes"] = None
+    return ledger.put("experiments", values, message,
                       project=project, previous=previous)
 
 

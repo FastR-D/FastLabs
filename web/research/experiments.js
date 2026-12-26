@@ -54,7 +54,7 @@ export function monitor(data, filter) {
     <span class="observe-meta">${when(row.observed || row.updated)}
       <small>${data.reporters[row.id] ? "已启用回传" : row.observed ? "最近回传" : "手工记录"}</small></span>
     ${badge(statusOf(row))}</button>`).join("");
-  return heading("实验监控", "查看最近一次观测。中断回传时，保留最后记录。", data.projects.length ?
+  return heading("实验监控", "按最近观测显示进展。回传超时只提醒核查，保留上次运行状态。", data.projects.length ?
     button("new-trial", icon("plus") + "登记实验", "", "primary") : button("new-project", "新建课题", "", "primary")) +
     card("运行记录", rows || empty("暂无符合条件的实验。登记后可查看单组回传方式。"), filters);
 }
@@ -109,10 +109,12 @@ function trialDetail(ctx, row) {
     (showToken ? button("grant", expires ? "重新签发" : "启用回传", row.id, "plain") : "") +
     (expires ? button("revoke", "撤销回传", row.id, "danger") : "");
   ctx.dialog(row.group + " · " + row.metric, `<div class="tools">${badge(statusOf(row))}${esc(row.protocol)}</div>
+    ${row.attention ? `<p class="info">最后状态为${labels[row.status]}。请核实执行端和网络，确认是否需要重新签发凭据。</p>` : ""}
     <div class="caps"><div><small>基线</small><b>${metric(row.baseline)}</b></div><div><small>实验值</small><b>${metric(row.result)}</b></div></div>
     <div><b>结果来源</b><p>${esc(row.source)}</p><small>${esc(row.progress)}</small></div>
     <small>${row.observed ? "最近回传" : "手工记录"}　${when(row.observed || row.updated)}</small>
-    ${expires ? `<p>回传凭据有效至 ${when(expires * 1000)}</p>` : ""}
+    ${button("revision", "查看历史版本", "experiments/" + row.id + "@" + row.version, "plain")}
+    ${expires ? `<p>回传凭据有效至 ${when(expires * 1000)}。超过 ${row.silenceMinutes || 30} 分钟没有新观测时提醒。</p>` : ""}
     ${statusOf(row) === "missing" ? '<p class="info">作业已结束，但配对数据不完整。请先核实运行及输出，避免重复提交。</p>' : ""}
     ${link(projectUrl(row.project, "trials"), "查看全部配对结果", "plain")}`, null, "", actions);
 }
@@ -129,8 +131,12 @@ export function experimentAction(ctx, cmd, id) {
     const revoke = cmd === "revoke";
     const message = revoke ? "原凭据立即失效，已保存的结果保留。" :
       "只允许回传本组的状态、进度和最终数值。有效期七天，任务结束后失效。新凭据将替换旧凭据。";
-    ctx.dialog(revoke ? "撤销回传" : "签发回传凭据", `<p>${message}</p>`, async () => {
-      const result = await ctx.save("experiments/" + id + "/reporter", {version: row.version, revoke});
+    const interval = revoke ? "" : `<label>无新观测提醒（分钟）
+      <input type="number" name="silenceMinutes" min="1" max="10080" required value="${row.silenceMinutes || 30}">
+      <small>请按实际更新频率设置。超时后会在面板的“待我处理”中提示。</small></label>`;
+    ctx.dialog(revoke ? "撤销回传" : "签发回传凭据", `<p>${message}</p>` + interval, async body => {
+      const result = await ctx.save("experiments/" + id + "/reporter",
+        {version: row.version, revoke, silenceMinutes: Number(body.silenceMinutes)});
       if (!revoke) {
         ctx.dialog("回传凭据 · 仅显示一次", `<p>将凭据保存为执行端的 FASTLAB_REPORT_TOKEN 环境变量，避免放入代码或日志。</p>
           <textarea aria-label="回传凭据" readonly>${esc(result.token)}</textarea>

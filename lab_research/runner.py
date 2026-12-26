@@ -26,9 +26,9 @@ class TextModel:
     @classmethod
     def configured(cls):
         url = os.environ.get("FASTLAB_RESEARCH_MODEL_URL", "").strip()
+        token = os.environ.pop("FASTLAB_RESEARCH_MODEL_KEY", "").strip()
         if url:
-            return cls(url, os.environ.get("FASTLAB_RESEARCH_MODEL", "").strip(),
-                       os.environ.get("FASTLAB_RESEARCH_MODEL_KEY", "").strip())
+            return cls(url, os.environ.get("FASTLAB_RESEARCH_MODEL", "").strip(), token)
         return None
 
     def __call__(self, messages):
@@ -128,6 +128,12 @@ class Runner:
     @staticmethod
     def finish(ledger, item, text, error):
         attempt = ledger.get("attempts", item["attempt"])
+        if attempt["status"] == "checking":
+            check = {**attempt["check"], "text": text}
+            ledger.put("attempts", {"status": "review", "check": check}, "", previous=attempt)
+            ledger.put("assignments", {"status": "review", "reason": error},
+                       ("复核失败 · " if error else "收到复核意见 · ") + item["title"], previous=item)
+            return
         status = "failed" if error else "review"
         ledger.put("attempts", {"text": text, "reason": error, "status": status}, "", previous=attempt)
         ledger.put("assignments", {"status": status, "reason": error},

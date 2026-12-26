@@ -1,4 +1,4 @@
-import {area, button, byId, checkList, empty, esc, icon, input, projectUrl} from "./common.js";
+import {area, button, byId, checkList, empty, esc, icon, input, labels, projectUrl, when} from "./common.js";
 import {inbox, navigation, nav, overview, projectPanel} from "./panels.js";
 import {delegation, library, workPanel} from "./delegation.js";
 import {experimentAction, monitor, trials} from "./experiments.js";
@@ -97,8 +97,8 @@ function dialog(title, html, submit, label = "保存", footer = "") {
     form.setAttribute("aria-busy", "true");
     form.querySelectorAll("button").forEach(b => b.disabled = true);
     try {
-      await submit(Object.fromEntries(fields), fields);
-      if (form.isConnected) editor.close();
+      const result = await submit(Object.fromEntries(fields), fields);
+      if (form.isConnected && result !== false) editor.close();
     } catch (error) {
       form.querySelector(".error").textContent = error.message;
       form.querySelector(".error").scrollIntoView({block: "nearest"});
@@ -127,6 +127,23 @@ function projectForm(p) {
 }
 
 async function action(cmd, id) {
+  if (cmd === "revision") {
+    const row = await request("/versions/" + id);
+    const [kind, itemId] = id.split("@")[0].split("/");
+    const latest = byId(data[kind], itemId)?.version || row.version;
+    const fields = {question: "研究问题", description: "职责说明", instructions: "工作指令",
+      skills: "Skills", protocol: "比较口径", metric: "指标", baseline: "基线", result: "实验值",
+      progress: "运行进度", source: "来源", link: "原文", locator: "位置", finding: "发现与局限",
+      acceptance: "验收要求", text: "交付物", reason: "说明"};
+    const lines = Object.entries(fields).filter(([key]) => key in row && row[key] !== "")
+      .map(([key, text]) => `<div><b>${text}</b><pre>${esc(row[key] ?? "缺失")}</pre></div>`);
+    const move = (n, text) => button("revision", text, `${kind}/${itemId}@${n}`);
+    return dialog((row.name || row.title || row.group || row.agent?.name) + " · v" + row.version,
+      `<small>${when(row.updated)}　${row.version === latest ? "当前版本" : "历史快照"}
+      ${esc(labels[row.status] || "")} ${row.confirmed ? "已核对" : ""}</small>` + lines.join(""), null, "",
+      (row.version > 1 ? move(row.version - 1, "上一版") : "") +
+      (row.version < latest ? move(row.version + 1, "下一版") : ""));
+  }
   if (cmd === "refresh") return refresh(true);
   if (cmd === "close") return editor.close();
   if (cmd === "new-project") return projectForm();
@@ -150,6 +167,8 @@ async function action(cmd, id) {
 }
 
 document.addEventListener("click", async event => {
+  const target = event.target.closest('#editor a[href^="#"]');
+  if (target && target.hash === location.hash) editor.close();
   const trigger = event.target.closest("[data-cmd]");
   if (!trigger || trigger.disabled) return;
   trigger.disabled = true;
@@ -175,9 +194,15 @@ async function start() {
     document.querySelector(".sync button").innerHTML = icon("refresh", 15) + "刷新";
     await refresh(true);
     setInterval(() => {
-      if (!document.hidden && !document.querySelector("dialog[open]") && !window.getSelection()?.toString()) {
-        refresh().catch(() => {});
-      }
+      if (document.hidden || window.getSelection()?.toString()) return;
+      const live = editor.querySelector("form[data-follow-job]");
+      if (document.querySelector("dialog[open]") && (!editor.open || !live)) return;
+      refresh().then(() => {
+        // Never replace an edit form or a decision opened while this request was in flight.
+        if (live?.isConnected && editor.open && byId(data.assignments, live.dataset.followJob)?.status !== "running") {
+          return action("job", live.dataset.followJob);
+        }
+      }).catch(() => {});
     }, 15000);
   } catch (error) { main.innerHTML = empty(error.message); }
 }

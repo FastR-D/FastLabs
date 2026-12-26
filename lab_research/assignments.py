@@ -1,6 +1,7 @@
 """Delegation follows the frozen definition; a later edit cannot widen a grant."""
 
 from .agents import ROLES
+from .experiments import grouping
 from .ledger import Conflict, check_version, field
 from .materials import prepare
 from .runner import prompt
@@ -33,6 +34,20 @@ def create(ledger, project, body):
     if any(item["status"] == "cancelled" for item in parents):
         raise ValueError("已取消的任务不能作为前置条件。")
     role = agent["role"]
+    comparison = None
+    if body.get("comparison"):
+        row = ledger.get("experiments", field(body, "comparison"))
+        if row["project"] != project or role not in {"experiment", "analysis"}:
+            raise ValueError("只能选择本课题中适用于该角色的比较组。")
+        comparison = {"protocol": row["protocol"], "metric": row["metric"]}
+    reviewer = None
+    if body.get("reviewer"):
+        reviewer = selected_agent(ledger, {
+            "agent": body["reviewer"], "agentVersion": body.get("reviewerVersion"),
+        })
+        if (reviewer["id"] == agent["id"] or reviewer["role"] != "reviewer"
+                or role == "reviewer"):
+            raise ValueError("请选择单独的复核角色。复核任务不能递归派发。")
     if role == "reviewer" and not parents:
         raise ValueError("复核任务需要选择待核对的前置成果。")
     title = field(body, "title", 100)
@@ -40,7 +55,8 @@ def create(ledger, project, body):
     return ledger.put("assignments", {
         "title": title, "agent": agent, "depends": ids, "status": "ready" if ready else "waiting",
         "acceptance": field(body, "acceptance", 600), "brief": field(body, "brief", 2000, False),
-        "output": ROLES[role][2], "attempt": "", "reason": "",
+        "output": ROLES[role][2], "attempt": "", "reason": "", "reviewer": reviewer,
+        "comparison": comparison,
     }, f"委派 {agent['name']} · {title}", project=project)
 
 
@@ -78,11 +94,47 @@ def dispatch(ledger, item, body, model_name, messages):
                       f"{label} · {item['title']}", previous=item)
 
 
+def consult(ledger, item, body, model_name, messages):
+    reviewer = item.get("reviewer")
+    if item["status"] != "review" or not reviewer:
+        raise Conflict("当前委派没有可执行的复核步骤。")
+    attempt = ledger.get("attempts", item["attempt"])
+    if attempt.get("check", {}).get("text"):
+        raise Conflict("当前版本已有复核意见。")
+    checklist = [
+        f"验收要求 · {item['acceptance']}",
+        f"执行者 {item['agent']['name']}，复核者 {reviewer['name']}，两项定义不同。",
+        f"输入版本 {len(attempt['refs'])} 项，交付文本 {len(attempt['text'])} 字。",
+    ]
+    if item["agent"]["role"] in {"experiment", "analysis"}:
+        scope = item.get("comparison")
+        missing = [r["group"] for r in ledger.all("experiments", item["project"])
+                   if not r["confirmed"] and (not scope or grouping(r) == grouping(scope))]
+        checklist.append("仍未核对的实验组 · " + "、".join(missing) if missing else "已登记的实验组均已核对。")
+    checklist.append("请人工检查交付内容是否逐项满足验收要求。")
+    use_model = reviewer["engine"] == "model"
+    note = "\n".join(checklist)
+    if use_model:
+        if not model_name or body.get("allowModel") is not True:
+            raise Conflict("需要授权向复核模型单独发送本次交付。")
+        review = {**item, "agent": reviewer, "brief": "列出证据、缺口和局限。", "reason": ""}
+        messages.extend(prompt(review, {"text": note + "\n待核对的交付：\n" + attempt["text"]}))
+        note = ""
+    check = {"text": note, "reviewer": reviewer, "model": model_name if use_model else ""}
+    ledger.put("attempts", {"status": "checking" if use_model else "review", "check": check}, "",
+               previous=attempt)
+    label = "请求复核" if use_model else "生成规则复核清单"
+    return ledger.put("assignments", {"status": "running" if use_model else "review", "reason": ""},
+                      f"{label} · {item['title']}", previous=item)
+
+
 def decide(ledger, item, action, body):
     if item["status"] != "review":
         raise Conflict("只有待复核的交付物可以通过或退回。")
     reason = field(body, "reason", 800)
     attempt = ledger.get("attempts", item["attempt"])
+    if action == "accept" and item.get("reviewer") and not attempt.get("check", {}).get("text"):
+        raise Conflict("请先完成指定的复核步骤，再由你确认。")
     status = "accepted" if action == "accept" else "returned"
     label = "通过" if status == "accepted" else "退回"
     ledger.put("attempts", {"decision": action, "reason": reason, "status": status}, "",
@@ -98,7 +150,7 @@ def withdraw(ledger, item):
     if not item["attempt"]:
         return
     attempt = ledger.get("attempts", item["attempt"])
-    if attempt["status"] in {"running", "review"}:
+    if attempt["status"] in {"running", "review", "checking"}:
         ledger.put("attempts", {"status": "superseded"}, "", previous=attempt)
 
 
@@ -122,6 +174,8 @@ def adjust(ledger, item, action, body):
         label = "恢复"
     elif action == "reassign":
         agent = selected_agent(ledger, body)
+        if item.get("reviewer") and agent["id"] == item["reviewer"]["id"]:
+            raise Conflict("执行者和复核者必须使用不同定义。")
         if agent["role"] != item["agent"]["role"]:
             raise ValueError("只能改派给同一职责的 Agent。")
         withdraw(ledger, item)
@@ -144,6 +198,8 @@ def act(ledger, item_id, action, body, model_name, messages):
     check_version(item, body)
     if action == "run":
         return dispatch(ledger, item, body, model_name, messages)
+    if action == "consult":
+        return consult(ledger, item, body, model_name, messages)
     if action in {"accept", "return"}:
         return decide(ledger, item, action, body)
     if action in {"reassign", "pause", "resume", "cancel"}:
@@ -151,11 +207,12 @@ def act(ledger, item_id, action, body, model_name, messages):
     raise KeyError("未知委派操作。")
 
 
-def invalidate(ledger, project, roles):
+def invalidate(ledger, project, roles, touched=None):
     """Reopen work that used changed inputs. Old decisions remain in attempt history."""
     rows = ledger.all("assignments", project)
     changed = {row["id"] for row in rows if row["agent"]["role"] in roles
-               and row["status"] != "cancelled" and row["attempt"]}
+               and row["status"] != "cancelled" and row["attempt"]
+               and (not touched or not row.get("comparison") or grouping(row["comparison"]) in touched)}
     while True:
         children = {row["id"] for row in rows if row["status"] != "cancelled"
                     and changed.intersection(row["depends"])}

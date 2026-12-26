@@ -28,6 +28,7 @@ export const labels = {
   review: "待我复核", accepted: "已通过", returned: "已退回", failed: "失败",
   cancelled: "已取消", superseded: "已撤回", queued: "排队中", finished: "已结束",
   unknown: "待确认", confirmed: "已核对", missing: "结果缺失", unchecked: "待核对",
+  silent: "回传超时", expired: "凭据过期", checking: "复核中",
   planning: "规划中", awaiting_approval: "等待确认", completed: "已完成",
   verifying: "验收中", needs_attention: "需处理", pending: "待安排",
 };
@@ -50,6 +51,7 @@ export const heading = (title, details, actions) =>
 export const projectUrl = (id, tab = "overview") => `#project/${id}/${tab}`;
 
 export function statusOf(row) {
+  if (row.attention) return row.attention;
   if (row.status !== "finished") return row.status;
   if (row.baseline === null || row.result === null) return "missing";
   return row.confirmed ? "confirmed" : "unchecked";

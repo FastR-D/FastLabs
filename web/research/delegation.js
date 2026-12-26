@@ -11,6 +11,7 @@ const scope = {
   reviewer: "指定的前置成果与验收要求",
 };
 const mode = agent => agent.engine === "model" ? "文本模型" : "本地规则";
+const related = (data, id) => data.assignments.filter(j => j.agent.id === id || j.reviewer?.id === id);
 const permission = role => `<p class="info"><b>可读</b>　${scope[role]}${["writer", "reviewer"].includes(role) ? "" : "，以及所选前置成果"}。
   <br><b>可交付</b>　仅本次文本草稿。无终端、原始数据写入、资源申请或批准权限。</p>`;
 function agentSelect(agents, selected) {
@@ -26,7 +27,7 @@ export function library(data, archived) {
     button("new-agent", icon("plus") + "新建 Agent", "", "primary");
   return heading(archived ? "已归档 Agent" : "Agent 库", "管理职责和交付范围。每次委派都会保留当时的版本。", options) +
     `<div class="agent-grid">${active.map(a => {
-      const jobs = data.assignments.filter(j => j.agent.id === a.id && !["accepted","cancelled"].includes(j.status));
+      const jobs = related(data, a.id).filter(j => !["accepted","cancelled"].includes(j.status));
       return `<article class="sheet agent-tile">
         <div class="agent-title"><span class="line-icon violet">${icon("agents", 21)}</span>
           <div class="grow"><h2>${esc(a.name)}</h2><small>${scopeLabel(a)}　·　v${a.version}　·　${mode(a)}</small></div></div>
@@ -51,7 +52,8 @@ export function workPanel(data, jobs, byRole) {
       .filter(p => p && p.status !== "accepted").map(p => p.title);
     return `<button type="button" class="grid-row delegation" data-cmd="job" data-id="${job.id}">
       <span><b>${esc(job.title)}</b><small>${esc(waiting.length ? "等待 " + waiting.join("、") : job.reason || job.acceptance)}</small></span>
-      <span>${esc(job.agent.name)}<small>v${job.agent.version} · ${mode(job.agent)}</small></span>
+      <span>${esc(job.agent.name)}<small>v${job.agent.version} · ${mode(job.agent)}</small>
+        ${job.reviewer ? `<small>复核　${esc(job.reviewer.name)}</small>` : ""}</span>
       <span>${job.output}</span>${badge(job.status)}</button>`;
   }).join("");
   const titles = !byRole && jobs.length ? '<div class="grid-row delegation titles"><span>任务与前置条件</span><span>执行者</span><span>交付物</span><span>状态</span></div>' : "";
@@ -86,19 +88,34 @@ function assign(ctx, project) {
   const agents = data.agents.filter(a => !a.archived);
   if (!agents.length) throw new Error("请先在 Agent 库新建或恢复一个定义。");
   const parents = data.assignments.filter(j => j.project === project && j.status !== "cancelled");
+  const reviewers = agents.filter(a => a.role === "reviewer");
+  const comparisons = data.comparisons.filter(c => c.project === project);
   const form = dialog("新增委派", input("任务名称", "title", "", "例如　核对第三组评测") +
     agentSelect(agents) + '<div id="assignment-hint"></div>' +
+    `<label id="comparison-choice">实验范围<select name="comparison">
+      <option value="">本课题的所有已登记比较组</option>
+      ${comparisons.map(c => option(c.sample, `${c.protocol} · ${c.metric} · ${c.confirmed}/${c.total}`)).join("")}
+    </select></label>` +
+    `<label id="reviewer-choice">通过前复核<select name="reviewer">
+      <option value="">由我直接复核</option>${reviewers.map(a =>
+        option(a.id, `${a.name} · ${mode(a)} · v${a.version}`)).join("")}
+    </select><small>指定后，必须先取得复核意见才能通过。模型意见仍需你确认。</small></label>` +
     area("验收要求", "acceptance", "", "要交什么，如何确认完整？", false, 600) +
     area("补充说明（可选）", "brief", "", "限定任务范围或说明已知问题", true, 2000) +
     checkList("前置成果（可多选）", "depends", parents),
     async (body, fields) => {
       await save(`projects/${project}/assignments`, {...body, agentVersion: byId(agents, body.agent).version,
-        depends: fields.getAll("depends")});
+        reviewerVersion: byId(reviewers, body.reviewer)?.version, depends: fields.getAll("depends")});
       location.hash = projectUrl(project, "work");
     }, "确认委派");
   const chooser = form.elements.namedItem("agent");
   chooser.onchange = () => {
     const a = byId(agents, chooser.value);
+    form.querySelector("#reviewer-choice").hidden = a.role === "reviewer";
+    form.elements.namedItem("reviewer").disabled = a.role === "reviewer";
+    const scoped = ["analysis", "experiment"].includes(a.role);
+    form.querySelector("#comparison-choice").hidden = !scoped;
+    form.elements.namedItem("comparison").disabled = !scoped;
     form.querySelector("#assignment-hint").innerHTML = permission(a.role) +
       `<small>${mode(a)}　·　交付${data.roles[a.role][2]}　·　你负责最终复核。保存后等待手动派发。</small>`;
   };
@@ -113,7 +130,7 @@ function attemptText(data, row) {
       const [kind, identifier] = ref.split("/");
       const current = byId(data[kind] || [], identifier.split("@")[0]);
       const label = current?.group || current?.title || current?.agent?.name || kind;
-      return `<p><small>${esc(label)}　·　${esc(identifier)}</small></p>`;
+      return button("revision", esc(label) + " · v" + identifier.split("@")[1], ref, "plain");
     }).join("")}</details>` : ""}</article>`;
 }
 
@@ -131,19 +148,30 @@ function showJob(ctx, job) {
     actions.push(status === "paused" ? button("resume", "恢复", id) : button("pause", "暂停", id));
   }
   if (["ready", "returned", "failed"].includes(status)) actions.push(button("run", "派发一次", id, "primary"));
-  if (status === "review") actions.push(button("return", "退回", id), button("accept", "通过", id, "primary"));
-  dialog(job.title, `<div class="tools">${badge(status)} <b>${esc(agent.name)}</b>
+  if (status === "review") {
+    actions.push(button("return", "退回", id));
+    const needsReview = job.reviewer && !latest?.check?.text;
+    actions.push(needsReview ? button("consult", "请求复核", id, "primary") : button("accept", "通过", id, "primary"));
+  }
+  const form = dialog(job.title, `<div class="tools">${badge(status)} <b>${esc(agent.name)}</b>
     <small>v${agent.version}　·　${mode(agent)}　·　${job.output}</small></div>
     <div><b>验收要求</b><p>${esc(job.acceptance)}</p>${job.brief ? `<p>${esc(job.brief)}</p>` : ""}</div>
+    ${job.comparison ? `<p>限定实验范围　${esc(job.comparison.protocol)} · ${esc(job.comparison.metric)}</p>` : ""}
     ${job.reason ? `<p class="info">${esc(job.reason)}</p>` : ""}
     ${parents.length ? `<section><b>前置任务</b>${jobRows(parents)}</section>` : ""}
     ${latest ? attemptText(data, latest) : ""}
+    ${job.reviewer ? `<aside class="info"><b>复核 · ${esc(job.reviewer.name)} v${job.reviewer.version} · ${mode(job.reviewer)}</b>
+      <pre>${esc(latest?.check?.text || "复核意见到达后，仍需你作最终确认。")}</pre>
+      <small>不同定义可以使用相同模型。此步骤只提供检查意见。</small></aside>` : ""}
     <details><summary>执行权限与定义快照</summary>${permission(agent.role)}
       <pre>${esc([agent.description, agent.instructions, agent.skills].filter(Boolean).join("\n"))}</pre>
     </details>
     ${old.length ? `<details><summary>历史交付 · ${old.length}</summary>${old.map(row =>
-      badge(row.status) + attemptText(data, row) + `<small>${esc(row.reason)}</small>`).join("")}</details>` : ""}
+      badge(row.status) + attemptText(data, row) +
+      (row.check?.text ? `<pre>${esc(row.check.reviewer.name)}　${esc(row.check.text)}</pre>` : "") +
+      `<small>${esc(row.reason)}</small>`).join("")}</details>` : ""}
     ${link(projectUrl(job.project, "work"), "查看课题分工", "plain")}`, null, "", actions.join(""));
+  if (job.status === "running") form.dataset.followJob = id;
 }
 
 const captions = {pause: "暂停", resume: "恢复", cancel: "取消委派", accept: "通过", return: "退回",
@@ -156,9 +184,13 @@ export function delegation(ctx, cmd, id) {
   if (cmd === "agent-edit" || cmd === "agent-copy") return agentForm(ctx, a, cmd === "agent-copy");
   if (cmd === "assign") return assign(ctx, id);
   if (cmd === "agent-info") {
-    const jobs = data.assignments.filter(j => j.agent.id === id);
+    const jobs = related(data, id);
+    const executions = jobs.filter(j => j.agent.id === id);
+    const reviews = jobs.filter(j => j.reviewer?.id === id);
     return dialog(a.name, permission(a.role) + `<pre>${esc([a.description, a.instructions, a.skills].filter(Boolean).join("\n"))}</pre>
-      <b>相关任务 · ${jobs.length}</b>${jobRows(jobs)}`, null, "",
+      ${button("revision", "查看定义版本", "agents/" + id + "@" + a.version, "plain")}
+      <b>负责执行 · ${executions.length}</b>${jobRows(executions)}
+      ${reviews.length ? `<b>指定复核 · ${reviews.length}</b>${jobRows(reviews)}` : ""}`, null, "",
       a.archived ? button("restore", "恢复", id) : button("archive", "归档", id, "danger") + button("agent-edit", "编辑", id));
   }
   if (cmd === "archive" || cmd === "restore") {
@@ -171,10 +203,11 @@ export function delegation(ctx, cmd, id) {
   if (cmd === "job") return showJob(ctx, job);
   const path = `assignments/${id}/${cmd}`;
   const update = fields => save(path, {version: job.version, ...fields});
-  if (cmd === "run") {
-    if (job.agent.engine === "builtin") return run(id, update({}));
+  if (cmd === "run" || cmd === "consult") {
+    const actor = cmd === "consult" ? job.reviewer : job.agent;
+    if (actor.engine === "builtin") return run(id, update({}));
     if (!data.model) throw new Error("服务端尚未启用文本模型。可改派至同一职责的本地规则版本。");
-    return dialog("确认发送给文本模型", `<p>模型 · ${esc(data.model)}</p>${permission(job.agent.role)}
+    return dialog("确认发送给文本模型", `<p>模型 · ${esc(data.model)}</p>${permission(actor.role)}
       <p>将发送研究问题、上述材料、任务说明、复核意见与角色指令。只授权一次请求，已发出的请求无法收回。</p>`,
       () => run(id, update({allowModel: true})), "发送并派发一次");
   }

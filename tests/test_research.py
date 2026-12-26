@@ -254,3 +254,162 @@ def test_csv_import_is_atomic_scoped_and_keeps_missing_cells(workspace):
     assert result["count"] == 2
     comparison = workspace.view("local")["comparisons"][0]
     assert comparison["total"] == 2 and comparison["confirmed"] == 0
+
+
+def test_reviewer_snapshot_is_required_before_human_acceptance(workspace):
+    project, agents = setup_project(workspace)
+    agent = agents["coordinator"]
+    path = f"projects/{project}/assignments"
+    body = {"title": "Review scope", "agent": agent["id"], "agentVersion": 1,
+            "acceptance": "核对本轮范围", "reviewerVersion": 1}
+    with pytest.raises(ValueError):
+        workspace.change("local", path, {**body, "reviewer": agent["id"]})
+    reviewer = agents["reviewer"]
+    job = workspace.change("local", path, {**body, "reviewer": reviewer["id"]})
+    result = act(workspace, job, "run")
+    with pytest.raises(ValueError):
+        act(workspace, result, "accept", reason="试图跳过复核")
+    checked = act(workspace, result, "consult")
+    assert checked["status"] == "review"
+    attempt = workspace.view("local")["attempts"][0]
+    assert attempt["check"]["reviewer"]["id"] == reviewer["id"]
+    assert "核对本轮范围" in attempt["check"]["text"] and not attempt["decision"]
+    with pytest.raises(ValueError):
+        act(workspace, checked, "consult")
+    accepted = act(workspace, checked, "accept", reason="我已核对")
+    assert accepted["status"] == "accepted"
+
+
+def test_parallel_comparisons_can_be_analyzed_and_invalidated_separately(workspace):
+    project, agents = setup_project(workspace)
+    pair = confirm(workspace, register(workspace, project))
+    extra = register(workspace, project, protocol="different split", status="running", result=None)
+    agent = agents["analysis"]
+    job = workspace.change("local", f"projects/{project}/assignments", {
+        "title": "One comparison", "acceptance": "Only eval v1",
+        "agent": agent["id"], "agentVersion": 1, "comparison": pair["id"],
+    })
+    submitted = act(workspace, job, "run")
+    assert "different split" not in workspace.view("local")["attempts"][0]["text"]
+    workspace.change("local", f"experiments/{extra['id']}", {"version": 1, "progress": "epoch 2"})
+    assert detail(workspace, submitted)["status"] == "review"
+    register(workspace, project, "S2")
+    assert detail(workspace, submitted)["status"] == "ready"
+
+
+def test_two_concurrent_dispatch_clicks_produce_one_delivery(workspace):
+    from concurrent.futures import ThreadPoolExecutor
+
+    project, agents = setup_project(workspace)
+    job = assign(workspace, project, agents["coordinator"])
+
+    def click():
+        try:
+            return act(workspace, job, "run")["status"]
+        except ValueError:
+            return "conflict"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(lambda _: click(), range(2))) == ["conflict", "review"]
+    assert len(workspace.view("local")["attempts"]) == 1
+
+
+def test_restart_leaves_in_flight_work_failed_without_resending(tmp_path):
+    from server import AgentRunGate
+
+    store = Store(tmp_path / "interruption.db")
+    lab = ResearchWorkspace(store, model=lambda _: "unused", model_name="offline",
+                            gate=AgentRunGate(), spawn=lambda *_: True, shutdown=lambda: False)
+    project, _ = setup_project(lab)
+    agent = lab.change("local", "agents", {"name": "模型助手", "role": "coordinator",
+                                         "description": "汇总本轮进展", "engine": "model"})
+    job = assign(lab, project, agent)
+    assert act(lab, job, "run", allowModel=True)["status"] == "running"
+    recovered = ResearchWorkspace(store)
+    assert detail(recovered, job)["status"] == "failed"
+    assert "重启" in detail(recovered, job)["reason"]
+    assert len(recovered.view("local")["attempts"]) == 1
+
+
+def test_revision_links_open_the_frozen_version_not_the_latest(workspace):
+    project, agents = setup_project(workspace)
+    first = register(workspace, project)
+    job = assign(workspace, project, agents["experiment"])
+    act(workspace, job, "run")
+    ref = workspace.view("local")["attempts"][0]["refs"][1]
+    workspace.change("local", f"experiments/{first['id']}", {"version": 1, "result": "45.0"})
+    assert workspace.revision("local", ref)["result"] == "72.2"
+    with pytest.raises(KeyError):
+        workspace.revision("user-b", ref)
+    with pytest.raises(KeyError):
+        workspace.revision("local", "reporters/" + first["id"] + "@1")
+
+
+
+def test_weekly_activity_includes_early_decisions_after_large_imports(workspace):
+    project, _ = setup_project(workspace)
+    data = "protocol,metric,group,baseline,result,status,source\n" + "".join(
+        f"v1,F1,S{i},0,1,finished,test\n" for i in range(210)
+    )
+    workspace.change("other", "projects", {"title": "Private", "question": "Q"})
+    workspace.change("local", f"projects/{project}/import", {"csv": data})
+    events = workspace.view("local")["events"]
+    assert len(events) == 211 and events[-1]["message"] == "建立课题 · RAG"
+    assert all(event["project"] == project for event in events)
+
+
+def test_silent_reporter_flags_attention_without_inventing_a_failure(workspace, monkeypatch):
+    from datetime import datetime, timezone
+    from lab_research import reporters
+
+    project, _ = setup_project(workspace)
+    row = register(workspace, project, status="running", result=None)
+    path = f"experiments/{row['id']}/reporter"
+    with pytest.raises(ValueError):
+        workspace.change("local", path, {"version": 1, "silenceMinutes": -1})
+    grant = workspace.change("local", path, {"version": 1, "silenceMinutes": 15})
+    auth = "Bearer " + grant["token"]
+    start = datetime.now(timezone.utc).timestamp()
+
+    def latest():
+        return workspace.view("local")["experiments"][0]
+
+    assert not latest().get("attention")
+    monkeypatch.setattr(reporters.time, "time", lambda: start + 16 * 60)
+    assert latest()["attention"] == "silent" and latest()["status"] == "running"
+    monkeypatch.setattr(reporters.time, "time", lambda: start)
+    for seq in (1, 2):
+        reporters.observe(workspace.store, auth, {"seq": seq, "status": "running",
+                                                "progress": f"epoch {seq}"}, False)
+    current = latest()
+    assert not current.get("attention") and current["progress"] == "epoch 2"
+    assert current["version"] == 4
+    assert len(workspace.view("local")["events"]) <= 4
+    monkeypatch.setattr(reporters.time, "time", lambda: grant["expires"] + 1)
+    assert latest()["attention"] == "expired"
+    assert workspace.view("local")["reporters"] == {}
+    workspace.change("local", path, {"version": 4, "revoke": True})
+    assert not latest().get("attention")
+
+
+
+def test_research_model_config_is_read_once_without_passing_keys_to_workers(tmp_path, monkeypatch):
+    import os
+    from server import FastLab, load_local_env
+
+    for key in ("FASTLAB_RESEARCH_MODEL_URL", "FASTLAB_RESEARCH_MODEL", "FASTLAB_RESEARCH_MODEL_KEY"):
+        monkeypatch.setenv(key, "")
+        monkeypatch.delenv(key)
+    monkeypatch.setenv("FASTLAB_PUBLIC_URL", "")
+    monkeypatch.setenv("FEISHU_APP_ID", "")
+    config = tmp_path / "fastlab.env"
+    config.write_text("FASTLAB_RESEARCH_MODEL_URL=https://example.test/v1/chat/completions\n"
+                      "FASTLAB_RESEARCH_MODEL=demo\nFASTLAB_RESEARCH_MODEL_KEY=example-only\n")
+    assert len(load_local_env(config)) == 3
+    app = FastLab(data_dir=tmp_path, codex_bin="missing-codex", claude_bin="missing-claude")
+    try:
+        view = app.research.view("local")
+        assert view["model"] == "demo" and "example-only" not in str(view)
+        assert "FASTLAB_RESEARCH_MODEL_KEY" not in os.environ
+    finally:
+        app.shutdown()

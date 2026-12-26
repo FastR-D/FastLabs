@@ -131,3 +131,65 @@ def test_standalone_reporter_delivers_and_seals_a_finished_pair(tmp_path, monkey
         assert view["reporters"] == {}
         assert view["experiments"][0]["difference"] == "+0.25"
         assert not view["experiments"][0]["confirmed"]
+
+
+def test_opt_in_text_model_and_advice_are_separate_requests(tmp_path, monkeypatch):
+    import json
+    import time
+    from http.server import BaseHTTPRequestHandler
+    from lab_research import ResearchWorkspace
+    from lab_research.runner import TextModel
+
+    sent = []
+
+    class Model(BaseHTTPRequestHandler):
+        def do_POST(self):
+            assert self.path == "/v1/chat/completions"
+            data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            sent.append(data)
+            text = "按任务提交的草稿" if len(sent) == 1 else "核对样本数量"
+            response = json.dumps({"choices": [{"message": {"content": text}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(response)))
+            self.end_headers()
+            self.wfile.write(response)
+
+    with serve(tmp_path, monkeypatch) as (_, app), ThreadingHTTPServer(("127.0.0.1", 0), Model) as model:
+        thread = threading.Thread(target=model.serve_forever, daemon=True)
+        thread.start()
+        try:
+            gateway = TextModel(f"http://127.0.0.1:{model.server_port}/v1/chat/completions", "demo", "")
+            lab = ResearchWorkspace(app.store, model=gateway, model_name="demo", spawn=app._spawn,
+                                    gate=app.agent_gate, shutdown=lambda: app.shutting_down)
+
+            def change(path, **fields):
+                return lab.change("local", path, fields)
+
+            def wait_for_review():
+                for _ in range(100):
+                    row = lab.view("local")["assignments"][0]
+                    if row["status"] == "review":
+                        return row
+                    time.sleep(0.05)
+                raise AssertionError("Missing draft")
+
+            change("projects", title="excluded", question="private-other-project")
+            project = change("projects", title="Topic", question="Question")
+            writer = change("agents", name="A", description="order", role="coordinator", engine="model")
+            reviewer = change("agents", name="B", description="check", role="reviewer", engine="model")
+            job = change(f"projects/{project['id']}/assignments", agent=writer["id"], agentVersion=1,
+                         reviewer=reviewer["id"], reviewerVersion=1, title="Summary", acceptance="Check")
+            path = f"assignments/{job['id']}"
+            change(path + "/run", version=1, allowModel=True)
+            submitted = wait_for_review()
+            assert len(sent) == 1
+            change(path + "/consult", version=submitted["version"], allowModel=True)
+            assert wait_for_review()["status"] == "review"
+            latest = lab.view("local")["attempts"][0]
+            assert latest["text"] == "按任务提交的草稿" and latest["check"]["text"] == "核对样本数量"
+            assert len(sent) == 2 and all("tools" not in r for r in sent)
+            assert "private-other-project" not in str(sent)
+        finally:
+            model.shutdown()
+            thread.join()

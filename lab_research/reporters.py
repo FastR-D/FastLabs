@@ -32,25 +32,37 @@ def issue(ledger, item_id, body):
     check_version(row, body)
     revoke(ledger, item_id)
     if body.get("revoke") is True:
-        ledger.put("experiments", {}, f"撤销进度回传 · {row['group']}", previous=row)
+        ledger.put("experiments", {"silenceMinutes": None}, f"撤销进度回传 · {row['group']}", previous=row)
         return {"revoked": True}
     if row["status"] in {"finished", "failed"} or row["confirmed"]:
         raise Conflict("已结束的实验不能签发回传凭据。")
+    minutes = body.get("silenceMinutes", 30)
+    if type(minutes) is not int or not 1 <= minutes <= 10080:
+        raise ValueError("请设置 1 到 10080 分钟的回传提醒间隔。")
     token = secrets.token_urlsafe(32)
     expires = int(time.time()) + 7 * 86400
     ledger.db.execute(
         "INSERT INTO research_reporters(owner,experiment,digest,expires,last_seq) VALUES(?,?,?,?,0)",
         (ledger.owner, item_id, fingerprint(token), expires)
     )
-    ledger.put("experiments", {}, f"签发进度回传 · {row['group']}", previous=row)
+    ledger.put("experiments", {"silenceMinutes": minutes}, f"签发进度回传 · {row['group']}", previous=row)
     return {"token": token, "expires": expires}
 
 
-def active(ledger):
-    return {r["experiment"]: r["expires"] for r in ledger.db.execute(
-        "SELECT experiment, expires FROM research_reporters WHERE owner=? AND expires>?",
-        (ledger.owner, int(time.time()))
+def active(ledger, rows):
+    now = time.time()
+    expires = {r["experiment"]: r["expires"] for r in ledger.db.execute(
+        "SELECT experiment, expires FROM research_reporters WHERE owner=?", (ledger.owner,)
     )}
+    for row in rows:
+        end = expires.get(row["id"])
+        if end is None:
+            continue
+        if end <= now:
+            row["attention"] = "expired"
+        elif now - datetime.fromisoformat(row["updated"]).timestamp() >= 60 * (row.get("silenceMinutes") or 30):
+            row["attention"] = "silent"
+    return {key: end for key, end in expires.items() if end > now}
 
 
 def observe(store, authorization, body, hosted):
@@ -90,5 +102,6 @@ def observe(store, authorization, body, hosted):
             revoke(ledger, row["id"])
         else:
             db.execute("UPDATE research_reporters SET last_seq=? WHERE digest=?", (seq, digest))
-        assignments.invalidate(ledger, row["project"], {"experiment", "analysis"})
+        assignments.invalidate(ledger, row["project"], {"experiment", "analysis"},
+                               {experiments.grouping(row)})
         return {"received": seq}

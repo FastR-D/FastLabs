@@ -1,5 +1,7 @@
 """Personal research workspace for FastLab. All writes use the authenticated owner."""
 
+import re
+
 from . import assignments, experiments, reporters, sources
 from .agents import ROLES, save_agent, seed
 from .ledger import SCHEMA, Conflict, Ledger, check_version, field
@@ -15,6 +17,23 @@ class ResearchWorkspace:
             db.executescript(SCHEMA + reporters.SCHEMA)
         self.runner.recover()
 
+    def revision(self, owner, ref):
+        match = re.fullmatch(
+            r"(agents|assignments|attempts|projects|experiments|sources)/([a-f0-9]{32})@([1-9][0-9]{0,9})",
+            ref,
+        )
+        if not match:
+            raise KeyError("版本引用无效。")
+        with self.store.connect() as db:
+            ledger = Ledger(db, owner)
+            row = db.execute(
+                "SELECT * FROM research_items WHERE owner=? AND kind=? AND id=? AND version=?",
+                (ledger.owner, *match.groups())
+            ).fetchone()
+            if not row:
+                raise KeyError("找不到该版本。")
+            return ledger.unpack(row)
+
     def view(self, owner):
         with self.store.connect() as db:
             db.execute("BEGIN")
@@ -29,7 +48,7 @@ class ResearchWorkspace:
             return {"projects": ledger.all("projects"), "events": ledger.events(),
                     "codeTasks": ledger.code_tasks(),
                     "experiments": rows, "comparisons": experiments.compare(rows),
-                    "reporters": reporters.active(ledger),
+                    "reporters": reporters.active(ledger, rows),
                     "sources": ledger.all("sources"),
                     "agents": ledger.all("agents"), "roles": ROLES,
                     "model": self.model_name,
@@ -65,20 +84,22 @@ class ResearchWorkspace:
                 return row
             if len(parts) == 3 and parts[0] == "projects" and parts[2] == "import":
                 ledger.get("projects", parts[1])
-                imported = experiments.import_csv(ledger, parts[1], body)
-                assignments.invalidate(ledger, parts[1], {"experiment", "analysis"})
-                return imported
+                count, touched = experiments.import_csv(ledger, parts[1], body)
+                assignments.invalidate(ledger, parts[1], {"experiment", "analysis"}, touched)
+                return {"count": count}
             if len(parts) == 3 and parts[0] == "projects" and parts[2] == "experiments":
                 ledger.get("projects", parts[1])
                 row = experiments.record(ledger, parts[1], body)
-                assignments.invalidate(ledger, row["project"], {"experiment", "analysis"})
+                assignments.invalidate(ledger, row["project"], {"experiment", "analysis"},
+                                       {experiments.grouping(row)})
                 return row
             if len(parts) == 3 and parts[0] == "experiments" and parts[2] == "reporter":
                 return reporters.issue(ledger, parts[1], body)
             if len(parts) >= 2 and parts[0] == "experiments":
                 row = experiments.edit(ledger, parts, body)
                 reporters.revoke(ledger, row["id"])
-                assignments.invalidate(ledger, row["project"], {"experiment", "analysis"})
+                assignments.invalidate(ledger, row["project"], {"experiment", "analysis"},
+                                       {experiments.grouping(row)})
                 return row
             if len(parts) == 3 and parts[0] == "projects" and parts[2] == "assignments":
                 return assignments.create(ledger, parts[1], body)

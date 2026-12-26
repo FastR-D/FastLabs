@@ -2,7 +2,7 @@
 
 import json
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 
 SCHEMA = """
@@ -120,9 +120,14 @@ class Ledger:
         return {**data, "id": item_id, "version": version, "project": project, "updated": stamp}
 
     def events(self):
+        # Keep the latest 200 changes for the timeline, plus the whole local reporting
+        # week. The browser applies its own time zone and calendar-day boundary.
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=8)).isoformat()
         return [dict(row) for row in self.db.execute(
             "SELECT seq,project,kind,item,version,message,updated FROM research_events "
-            "WHERE owner=? ORDER BY seq DESC LIMIT 200", (self.owner,)
+            "WHERE owner=? AND (updated>=? OR seq IN (SELECT seq FROM research_events "
+            "WHERE owner=? ORDER BY seq DESC LIMIT 200)) ORDER BY seq DESC",
+            (self.owner, cutoff, self.owner)
         )]
 
     def code_tasks(self):

@@ -72,6 +72,9 @@ LOCAL_ENV_KEYS = {
     "FASTLAB_CLAUDE_BIN",
     "FASTLAB_CLAUDE_EXTRA_ALLOWED_TOOLS",
     "FASTLAB_AGENT_TIMEOUT",
+    "FASTLAB_RESEARCH_MODEL_URL",
+    "FASTLAB_RESEARCH_MODEL",
+    "FASTLAB_RESEARCH_MODEL_KEY",
     "FASTLAB_FASTCAS_ISSUER",
     "FASTLAB_FASTCAS_CLIENT_ID",
     "FASTLAB_FASTCAS_ALLOW_LOOPBACK_HTTP",
@@ -937,6 +940,8 @@ class Store:
 class FastLab:
     def __init__(self, workspace=None, data_dir=None, codex_bin=None, agent_adapter=None,
                  claude_bin=None, planner=None):
+        # Capture the optional service credential before starting Git or CLI processes.
+        model = TextModel.configured()
         self.workspace = None
         self.default_repository_id = None
         self.data_dir = Path(data_dir or APP_ROOT / ".fastlab").expanduser().resolve()
@@ -999,7 +1004,6 @@ class FastLab:
             self.store.get_setting("agent.globalConcurrency", DEFAULT_GLOBAL_CONCURRENCY)
         )
         self.agent_gate = AgentRunGate(global_limit)
-        model = TextModel.configured()
         self.research = ResearchWorkspace(
             self.store, model=model, model_name=model.name if model else "",
             spawn=self._spawn, gate=self.agent_gate, shutdown=lambda: self.shutting_down,
@@ -3768,6 +3772,9 @@ class FastLabHandler(BaseHTTPRequestHandler):
                 return self.json_response(200, self.app.health_payload())
             if path == "/api/research":
                 return self.json_response(200, self.app.research.view(self.research_owner()))
+            if path.startswith("/api/research/versions/"):
+                ref = path.removeprefix("/api/research/versions/")
+                return self.json_response(200, self.app.research.revision(self.research_owner(), ref))
             if path == "/api/research/report-client":
                 self.research_owner()
                 script = Path(report_experiment.__file__).read_bytes()

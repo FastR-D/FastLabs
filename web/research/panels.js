@@ -7,12 +7,15 @@ const tabs = {overview: "概览", work: "任务与分工", trials: "实验", evi
 function pending(data, id = "") {
   const todo = [];
   for (const job of inProject(data.assignments, id)) {
-    const label = {review: "复核交付物", failed: "处理执行失败", returned: "处理退回意见"}[job.status];
+    const needsCheck = job.reviewer && !byId(data.attempts, job.attempt)?.check?.text;
+    const label = {review: needsCheck ? "请求指定复核" : "复核交付物",
+      failed: "处理执行失败", returned: "处理退回意见"}[job.status];
     if (label) todo.push({...job, cmd: "job", detail: job.agent.name, label});
   }
   for (const row of inProject(data.experiments, id)) {
     const status = statusOf(row);
-    const label = {unchecked: "核对配对结果", missing: "确认缺失项", failed: "查看失败原因", unknown: "核对运行状态"}[status];
+    const label = {unchecked: "核对配对结果", missing: "确认缺失项", failed: "查看失败原因",
+      unknown: "核对运行状态", silent: "检查实验回传", expired: "重新签发回传凭据"}[status];
     if (label) todo.push({...row, status, label, title: `${row.group} · ${row.metric}`, detail: row.protocol, cmd: "trial"});
   }
   return todo.sort((a, b) => a.updated.localeCompare(b.updated));
@@ -76,10 +79,11 @@ function overviewTable(data, filter) {
     const [next, who, status] = nextMove(data, p);
     if (filter === "inbox" && !pending(data, p.id).length) return "";
     if (filter === "running" && !inProject([...data.assignments, ...data.experiments], p.id)
-      .some(row => ["queued", "running"].includes(row.status))) return "";
+      .some(row => ["queued", "running"].includes(statusOf(row)))) return "";
     const last = data.events.find(event => event.project === p.id);
     const trials = inProject(data.experiments, p.id);
-    const change = trials.length ? `${trials.filter(row => row.confirmed).length} / ${trials.length} 组已核对` : last?.message;
+    const progress = trials.find(row => statusOf(row) === "running" && row.progress);
+    const change = progress?.progress || (trials.length ? `${trials.filter(row => row.confirmed).length} / ${trials.length} 组已核对` : last?.message);
     return `<a href="${projectUrl(p.id)}" class="grid-row project-row hue-${index % 4}">
       <b>${icon("folder", 19)}<span>${esc(p.title)}</span></b><span>${esc(change || p.question)}
       <small>${when(last?.updated || p.updated)}</small></span><span>${esc(next)}</span>

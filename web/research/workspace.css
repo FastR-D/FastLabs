@@ -127,7 +127,8 @@
 }
 .chip::before { content: ""; display: block; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .is-accepted, .is-confirmed, .is-completed { --tag: var(--positive); }
-.is-review, .is-unchecked, .is-unknown, .is-returned, .is-needs_attention { --tag: var(--warn); }
+.is-review, .is-unchecked, .is-unknown, .is-returned, .is-needs_attention,
+.is-silent, .is-expired { --tag: var(--warn); }
 .is-ready, .is-running, .is-planning { --tag: var(--accent); }
 .is-queued, .is-waiting, .is-verifying { --tag: var(--violet); }
 .is-failed, .is-missing { --tag: var(--red); }

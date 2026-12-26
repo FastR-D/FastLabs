@@ -1,6 +1,6 @@
 """Role-specific input selection for deterministic reports and optional text models."""
 
-from .experiments import STATES, compare, summary
+from .experiments import STATES, compare, grouping, summary
 from .ledger import Conflict
 
 
@@ -28,6 +28,8 @@ def prepare(ledger, item, parents):
         context.append("复核清单 · 逐项核对来源、比较范围、遗漏和局限。由课题所有者决定是否采纳。")
     if role in {"experiment", "analysis"}:
         rows = ledger.all("experiments", project_id)
+        if item.get("comparison"):
+            rows = [row for row in rows if grouping(row) == grouping(item["comparison"])]
         if not rows:
             raise Conflict("请先登记实验。")
         if role == "analysis" and not all(row["confirmed"] for row in rows):

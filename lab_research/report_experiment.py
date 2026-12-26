@@ -57,7 +57,7 @@ def watch(origin, token, path, interval):
                     post(origin, token, sample)
                 except HTTPError as error:
                     # Restarted watchers may see their own previously accepted sequence.
-                    if error.code != 409:
+                    if error.code != 409 or sample["status"] in ("finished", "failed"):
                         raise
                     print("已跳过陈旧的观测。", file=sys.stderr)
                 last = sample["seq"]
