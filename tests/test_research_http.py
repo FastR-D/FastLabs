@@ -73,6 +73,33 @@ def test_reporter_is_write_only_scoped_ordered_and_revocable(tmp_path, monkeypat
             assert observer.post(path, json={**sample, "seq": 3}).status_code == 403
 
 
+def test_restarted_experiment_never_reuses_the_previous_result(tmp_path, monkeypatch):
+    with serve(tmp_path, monkeypatch) as (origin, app):
+        def change(path, **fields):
+            return app.research.change("local", path, fields)
+
+        project = change("projects", title="Rerun", question="Repeatable?")
+        first = change(f"projects/{project['id']}/experiments", protocol="A", metric="F1",
+                       group="S1", baseline="1", result="2", status="finished", source="old.csv")
+        path = f"experiments/{first['id']}"
+        # The edit form can submit the previous value when switching back to running.
+        running = change(path, version=1, status="running", result=first["result"], source="new.csv")
+        assert running["result"] is None
+        grant = change(path + "/reporter", version=running["version"])
+        with httpx.Client(base_url=origin, trust_env=False) as client:
+            response = client.post("/api/experiment-observations", json={"seq": 1, "status": "finished"},
+                                   headers={"Authorization": "Bearer " + grant["token"]})
+            assert response.is_success
+            current = client.get("/api/research").json()["experiments"][0]
+            assert current["status"] == "finished" and current["source"] == "new.csv"
+            assert current["result"] is None and current["difference"] is None
+            assert client.get(f"/api/research/versions/{path}@1").json()["result"] == "2"
+            csrf = client.get("/api/fastcas/status").json()["csrf"]
+            check = client.post(f"/api/research/{path}/confirm", json={"version": current["version"]},
+                                headers={"Origin": origin, "X-CSRF-Token": csrf})
+            assert check.status_code == 409
+
+
 def test_hosted_owners_cannot_bind_someone_elses_git_task_or_read_private_project(tmp_path, monkeypatch):
     with serve(tmp_path, monkeypatch, True) as (origin, app):
         accounts = app.web_accounts

@@ -84,6 +84,13 @@ def test_research_workspace(tmp_path, monkeypatch):
         dialog.get_by_role("button", name="上一版").click()
         expect(dialog.get_by_text("缺失", exact=True)).to_be_visible()
         dialog.get_by_role("button", name="关闭").click()
+        page.get_by_role("button", name="R03").first.click()
+        dialog.get_by_role("button", name="更新记录").click()
+        dialog.get_by_label("运行状态").select_option("running")
+        expect(dialog.get_by_label("实验值")).to_be_disabled()
+        dialog.get_by_label("运行状态").select_option("finished")
+        expect(dialog.get_by_label("实验值")).to_have_value("")
+        dialog.get_by_role("button", name="取消", exact=True).click()
         page.get_by_role("link", name="证据与文稿").click()
         searches = []
 

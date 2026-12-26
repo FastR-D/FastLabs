@@ -113,6 +113,9 @@ def record(ledger, project, body, previous=None, known=None, observed=""):
     values.update(status=status, source=field(body, "source", 500), observed=observed,
                   progress=field(body, "progress", 400, False), confirmed=False,
                   baseline=number(body.get("baseline")), result=number(body.get("result")))
+    # An old score remains available in its revision, never in an unfinished run.
+    if status != "finished":
+        values["result"] = None
     # Preserve every observation as a revision without flooding reports with heartbeats.
     message = f"{values['group']} · {STATES[status]}"
     if observed and previous:

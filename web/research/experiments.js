@@ -70,18 +70,26 @@ function trialForm(ctx, project, row) {
     input("比较口径", "protocol", initial.protocol, "数据切分、模型与评分版本", false, 80) +
     `<div class="pair">${input("指标与单位", "metric", initial.metric, "F1 (%)", false, 80)}
     ${input("组别", "group", "", "例如 R03", false, 80)}</div>`) +
-    `<div class="pair">${input("基线", "baseline", initial.baseline, "缺失留空", true)}
-      ${input("实验值", "result", initial.result, "缺失留空", true)}</div>` +
     select("运行状态", "status", states.map(s => option(s, labels[s], initial.status)).join("")) +
+    `<div class="pair">${input("基线", "baseline", initial.baseline, "缺失留空", true)}
+      ${input("实验值", "result", initial.result, "已结束时填写", true)}</div>` +
+    '<small>仅已结束的实验保留实验值。重新运行后请填写新结果，历史数值可在旧版本中查看。</small>' +
     input("结果来源", "source", initial.source, "运行编号、文件位置或结果链接", false, 500) +
     input("进度说明（可选）", "progress", initial.progress, "例如 epoch 18/50", true, 400);
-  dialog(row ? "更新实验记录" : "登记实验", contents, async body => {
+  const form = dialog(row ? "更新实验记录" : "登记实验", contents, async body => {
     const projectId = body.project || project;
     delete body.project;
     await save(row ? "experiments/" + row.id : `projects/${projectId}/experiments`,
       {...body, version: row?.version});
     if (project) location.hash = projectUrl(project, "trials");
   }, "保存记录");
+  const status = form.elements.namedItem("status");
+  const result = form.elements.namedItem("result");
+  status.onchange = () => {
+    result.disabled = status.value !== "finished";
+    if (result.disabled) result.value = "";
+  };
+  status.onchange();
 }
 
 function importCSV(ctx, id) {

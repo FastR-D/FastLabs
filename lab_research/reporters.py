@@ -96,8 +96,8 @@ def observe(store, authorization, body, hosted):
         if body.get("status") not in ("queued", "running", "finished", "failed", "unknown"):
             raise ValueError("请提供新的状态。")
         stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        updated = experiments.record(ledger, row["project"], {**body, "version": row["version"]}, row,
-                                     observed=stamp)
+        sample = {**body, "version": row["version"], "result": body.get("result")}
+        updated = experiments.record(ledger, row["project"], sample, row, observed=stamp)
         if updated["status"] in {"finished", "failed"}:
             revoke(ledger, row["id"])
         else:
