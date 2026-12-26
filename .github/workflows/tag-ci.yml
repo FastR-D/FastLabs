@@ -30,6 +30,11 @@ jobs:
       - run: python -m pytest tests -q
         env:
           PYTHONPATH: vendor
+      - name: Check research browser modules
+        run: |
+          for file in web/research/*.js; do
+            node --input-type=module --check < "$file"
+          done
       - name: Checkout pinned FastDeploy packager
         uses: actions/checkout@v4
         with:
@@ -39,6 +44,15 @@ jobs:
           persist-credentials: false
       - name: Package the tested runtime
         run: python3 .fastdeploy-tools/scripts/package.py fastlabs --output "$RUNNER_TEMP/fastlabs-release"
+      - name: Smoke-test the extracted release without the source tree
+        run: |
+          runtime=$(mktemp -d)
+          tar -xzf "$RUNNER_TEMP/fastlabs-release/release.tar.gz" -C "$runtime"
+          cd "$runtime"
+          test -f web/research.html
+          test -f web/research/app.js
+          test -f web/research/workspace.css
+          PYTHONPATH="$runtime/vendor" python -c 'from server import FastLab, ResearchWorkspace, report_experiment'
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ github.sha }}
