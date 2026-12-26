@@ -1,5 +1,5 @@
 import {area, badge, button, byId, card, empty, esc, heading, icon, inProject,
-        input, labels, link, option, projectUrl, select, statusOf, when} from "./common.js";
+        input, labels, link, option, projectUrl, segments, select, statusOf, when} from "./common.js";
 
 const csvHeader = "protocol,metric,group,baseline,result,status,source";
 const states = ["queued", "running", "finished", "failed", "unknown"];
@@ -9,7 +9,7 @@ const metric = value => value === null ? '<span class="missing">缺失</span>' :
 function comparison(data, item, rows) {
   const title = esc(item.protocol) + "　·　" + esc(item.metric);
   const summary = item.mean === null ?
-    `<div class="footnote">还缺 ${item.total - item.confirmed} 组核对结果，暂不计算总均值。</div>` :
+    `<div class="fastui-alert fastui-tone-warning footnote">还缺 ${item.total - item.confirmed} 组核对结果，暂不计算总均值。</div>` :
     `<div class="metrics">
       <div><small>平均差</small><strong>${item.mean}</strong></div>
       <div><small>中位差</small><strong>${item.median}</strong></div>
@@ -18,7 +18,7 @@ function comparison(data, item, rows) {
   const header = '<div class="grid-row result-row titles"><span>组别 / 最近观测</span><span>基线</span><span>实验值</span><span>差值</span><span>状态</span></div>';
   return card(title, header + rows.filter(r => matches(r, item)).sort((a, b) =>
     a.group.localeCompare(b.group, "zh-CN", {numeric: true})).map(row =>
-    `<button class="grid-row result-row" data-cmd="trial" data-id="${row.id}">
+    `<button type="button" class="fastui-list-row grid-row result-row" data-cmd="trial" data-id="${row.id}">
       <span><b>${esc(row.group)}</b><small>${when(row.observed || row.updated)} · ${row.observed ? "自动" : "手动"}</small></span>
       <span>${metric(row.baseline)}</span><span>${metric(row.result)}</span>
       <span class="delta">${row.difference === null ? "—" : esc(row.difference)}</span>
@@ -45,9 +45,8 @@ export function monitor(data, filter) {
     if (filter === "check") return !["running", "queued", "confirmed"].includes(status);
     return true;
   });
-  const filters = `<div class="switch">${[["all","全部"], ["active","进行中"], ["check","需核对"]].map(([key,label]) =>
-    `<button data-cmd="filter" data-id="${key}" aria-pressed="${filter === key}">${label}</button>`).join("")}</div>`;
-  const rows = items.map(row => `<button class="line observe" data-cmd="trial" data-id="${row.id}">
+  const filters = segments("实验筛选", "filter", [["all", "全部"], ["active", "进行中"], ["check", "需核对"]], filter);
+  const rows = items.map(row => `<button type="button" class="fastui-list-row line observe" data-cmd="trial" data-id="${row.id}">
     <span class="line-icon">${icon("experiments")}</span>
     <span class="grow"><b>${esc(row.group)}　·　${esc(byId(data.projects, row.project).title)}</b>
       <small>${esc(row.protocol)} · ${esc(row.metric)}　/　${esc(row.progress || row.source)}</small></span>
@@ -66,7 +65,7 @@ function trialForm(ctx, project, row) {
   const scope = project ? "" : select("所属课题", "project", data.projects.map(p => option(p.id, p.title)).join(""));
   const contents = scope + (row ?
     `<p>${esc(row.protocol)} · ${esc(row.metric)} · ${esc(row.group)}</p>
-     <p class="info">保存会保留原版本，撤销现有回传凭据，重新核对本组及相关成果。</p>` :
+     <p class="fastui-alert info">保存会保留原版本，撤销现有回传凭据，重新核对本组及相关成果。</p>` :
     input("比较口径", "protocol", initial.protocol, "数据切分、模型与评分版本", false, 80) +
     `<div class="pair">${input("指标与单位", "metric", initial.metric, "F1 (%)", false, 80)}
     ${input("组别", "group", "", "例如 R03", false, 80)}</div>`) +
@@ -93,8 +92,8 @@ function trialForm(ctx, project, row) {
 }
 
 function importCSV(ctx, id) {
-  const form = ctx.dialog("导入 CSV", `<p class="info">一行一组，缺失数值留空。比较口径、指标、组别必须唯一。单次最多 300 组，状态可填 ${states.join("、")}。</p>
-    <label>读取本机文件（可选）<input type="file" accept=".csv,text/csv" id="upload"></label>
+  const form = ctx.dialog("导入 CSV", `<p class="fastui-alert info">一行一组，缺失数值留空。比较口径、指标、组别必须唯一。单次最多 300 组，状态可填 ${states.join("、")}。</p>
+    <label class="fastui-field">读取本机文件（可选）<input class="fastui-input" type="file" accept=".csv,text/csv" id="upload"></label>
     ${area("CSV 内容", "csv", csvHeader + "\n", "", false, 500000)}
     <small>请保留首行字段顺序。遇到重复组或不合法的数据，整批都不会写入。</small>`,
     body => ctx.save(`projects/${id}/import`, body), "导入记录");
@@ -114,17 +113,17 @@ function trialDetail(ctx, row) {
   const showToken = !["finished", "failed"].includes(row.status);
   const actions = button("edit-trial", "更新记录", row.id) +
     (statusOf(row) === "unchecked" ? button("confirm-trial", "核对结果", row.id, "primary") : "") +
-    (showToken ? button("grant", expires ? "重新签发" : "启用回传", row.id, "plain") : "") +
+    (showToken ? button("grant", expires ? "重新签发" : "启用回传", row.id, "quiet") : "") +
     (expires ? button("revoke", "撤销回传", row.id, "danger") : "");
   ctx.dialog(row.group + " · " + row.metric, `<div class="tools">${badge(statusOf(row))}${esc(row.protocol)}</div>
-    ${row.attention ? `<p class="info">最后状态为${labels[row.status]}。请核实执行端和网络，确认是否需要重新签发凭据。</p>` : ""}
+    ${row.attention ? `<p class="fastui-alert fastui-tone-warning info">最后状态为${labels[row.status]}。请核实执行端和网络，确认是否需要重新签发凭据。</p>` : ""}
     <div class="caps"><div><small>基线</small><b>${metric(row.baseline)}</b></div><div><small>实验值</small><b>${metric(row.result)}</b></div></div>
     <div><b>结果来源</b><p>${esc(row.source)}</p><small>${esc(row.progress)}</small></div>
     <small>${row.observed ? "最近回传" : "手工记录"}　${when(row.observed || row.updated)}</small>
-    ${button("revision", "查看历史版本", "experiments/" + row.id + "@" + row.version, "plain")}
+    ${button("revision", "查看历史版本", "experiments/" + row.id + "@" + row.version, "quiet")}
     ${expires ? `<p>回传凭据有效至 ${when(expires * 1000)}。超过 ${row.silenceMinutes || 30} 分钟没有新观测时提醒。</p>` : ""}
-    ${statusOf(row) === "missing" ? '<p class="info">作业已结束，但配对数据不完整。请先核实运行及输出，避免重复提交。</p>' : ""}
-    ${link(projectUrl(row.project, "trials"), "查看全部配对结果", "plain")}`, null, "", actions);
+    ${statusOf(row) === "missing" ? '<p class="fastui-alert fastui-tone-warning info">作业已结束，但配对数据不完整。请先核实运行及输出，避免重复提交。</p>' : ""}
+    ${link(projectUrl(row.project, "trials"), "查看全部配对结果", "quiet")}`, null, "", {footer: actions});
 }
 
 export function experimentAction(ctx, cmd, id) {
@@ -139,20 +138,20 @@ export function experimentAction(ctx, cmd, id) {
     const revoke = cmd === "revoke";
     const message = revoke ? "原凭据立即失效，已保存的结果保留。" :
       "只允许回传本组的状态、进度和最终数值。有效期七天，任务结束后失效。新凭据将替换旧凭据。";
-    const interval = revoke ? "" : `<label>无新观测提醒（分钟）
-      <input type="number" name="silenceMinutes" min="1" max="10080" required value="${row.silenceMinutes || 30}">
+    const interval = revoke ? "" : `<label class="fastui-field">无新观测提醒（分钟）
+      <input class="fastui-input" type="number" name="silenceMinutes" min="1" max="10080" required value="${row.silenceMinutes || 30}">
       <small>请按实际更新频率设置。超时后会在面板的“待我处理”中提示。</small></label>`;
     ctx.dialog(revoke ? "撤销回传" : "签发回传凭据", `<p>${message}</p>` + interval, async body => {
       const result = await ctx.save("experiments/" + id + "/reporter",
         {version: row.version, revoke, silenceMinutes: Number(body.silenceMinutes)});
       if (!revoke) {
         ctx.dialog("回传凭据 · 仅显示一次", `<p>将凭据保存为执行端的 FASTLAB_REPORT_TOKEN 环境变量，避免放入代码或日志。</p>
-          <textarea aria-label="回传凭据" readonly>${esc(result.token)}</textarea>
+          <textarea class="fastui-textarea" aria-label="回传凭据" readonly>${esc(result.token)}</textarea>
           <p class="hint">回传地址</p><pre>${esc(location.origin)}/api/experiment-observations</pre>
           <p>在执行端设置 FASTLAB_REPORT_URL。远程服务器需能访问该地址，回环地址仅适用于本机。</p>
-          <a class="btn" href="/api/research/report-client" download>下载回传工具</a>
+          <a class="fastui-button" href="/api/research/report-client" download>下载回传工具</a>
           <pre>python report_experiment.py --watch progress.json</pre>`);
       }
-    }, revoke ? "确认撤销" : "确认签发");
+    }, revoke ? "确认撤销" : "确认签发", {danger: revoke});
   }
 }

@@ -1,5 +1,5 @@
 import {area, badge, button, byId, card, checkList, empty, esc, heading, icon, input,
-        link, option, projectUrl, select, when} from "./common.js";
+        link, option, projectUrl, roleIcon, select, when} from "./common.js";
 import {jobRows} from "./panels.js";
 
 const scope = {
@@ -15,7 +15,10 @@ const candidates = data => data.agents.filter(a => !a.archived && (a.engine !== 
 const modelHint = data => !data.model && data.agents.some(a => !a.archived && a.engine === "model")
   ? "<small>服务端未配置文本模型，当前只能选用本地规则定义。</small>" : "";
 const related = (data, id) => data.assignments.filter(j => j.agent.id === id || j.reviewer?.id === id);
-const permission = role => `<p class="info"><b>可读</b>　${scope[role]}${["literature", "coordinator"].includes(role) ? "，以及所选前置成果" : ""}。
+const inspector = (title, html, open = false) =>
+  `<details class="fastui-inspector-section" ${open ? "open" : ""}><summary>${esc(title)}</summary>
+    <div class="fastui-inspector-body">${html}</div></details>`;
+const permission = role => `<p class="fastui-alert info"><b>可读</b>　${scope[role]}${["literature", "coordinator"].includes(role) ? "，以及所选前置成果" : ""}。
   <br><b>可交付</b>　仅本次文本草稿。无终端、原始数据写入、资源申请或批准权限。</p>`;
 function agentSelect(agents, selected) {
   return select("执行 Agent", "agent", agents.map(a => option(a.id,
@@ -31,15 +34,15 @@ export function library(data, archived) {
   return heading(archived ? "已归档 Agent" : "Agent 库", "管理职责和交付范围。每次委派都会保留当时的版本。", options) +
     `<div class="agent-grid">${active.map(a => {
       const jobs = related(data, a.id).filter(j => !["accepted","cancelled"].includes(j.status));
-      return `<article class="sheet agent-tile">
-        <div class="agent-title"><span class="line-icon violet">${icon("agents", 21)}</span>
-          <div class="grow"><h2>${esc(a.name)}</h2><small>${scopeLabel(a)}　·　v${a.version}　·　${mode(a)}</small></div></div>
-        <p>${esc(a.description)}</p>
+      return `<article class="fastui-card sheet agent-tile">
+        <div class="fastui-card-header agent-title"><span class="line-icon violet">${roleIcon(a.role, 21)}</span>
+          <div class="grow"><h2 class="fastui-heading">${esc(a.name)}</h2><small>${scopeLabel(a)}　·　v${a.version}　·　${mode(a)}</small></div></div>
+        <div class="fastui-card-body"><p>${esc(a.description)}</p>
         <div class="caps"><div><small>交付物</small><b>${data.roles[a.role][2]}</b></div>
-          <div><small>未结束的任务</small><b>${jobs.length} 项</b></div></div>
-        <div class="tools">${button("agent-info", "分工与权限", a.id)}
-          ${a.archived ? button("restore", "恢复", a.id, "plain") :
-            button("agent-edit", "编辑", a.id, "plain") + button("agent-copy", "复制", a.id, "plain")}
+          <div><small>未结束的任务</small><b>${jobs.length} 项</b></div></div></div>
+        <div class="fastui-card-footer tools">${button("agent-info", "分工与权限", a.id)}
+          ${a.archived ? button("restore", "恢复", a.id, "quiet") :
+            button("agent-edit", "编辑", a.id, "quiet") + button("agent-copy", "复制", a.id, "quiet")}
         </div></article>`;
     }).join("")}</div>` + (active.length ? "" : empty("暂时没有符合条件的 Agent。"));
 }
@@ -53,7 +56,7 @@ export function workPanel(data, jobs, byRole) {
   }).join("") : jobs.map(job => {
     const waiting = job.depends.map(id => byId(data.assignments, id))
       .filter(p => p && p.status !== "accepted").map(p => p.title);
-    return `<button type="button" class="grid-row delegation" data-cmd="job" data-id="${job.id}">
+    return `<button type="button" class="fastui-list-row grid-row delegation" data-cmd="job" data-id="${job.id}">
       <span><b>${esc(job.title)}</b><small>${esc(waiting.length ? "等待 " + waiting.join("、") : job.reason || job.acceptance)}</small></span>
       <span>${esc(job.agent.name)}<small>v${job.agent.version} · ${mode(job.agent)}</small>
         ${job.reviewer ? `<small>复核　${esc(job.reviewer.name)}</small>` : ""}</span>
@@ -75,10 +78,10 @@ function agentForm(ctx, agent = {}, copy = false) {
         option("model", "文本模型" + (data.model ? " · " + data.model : " · 未配置"), agent.engine))}</div>` +
     '<div id="scope"></div>' +
     area("职责说明", "description", agent.description, "需要负责什么？", false, 300) +
-    `<details ${agent.engine === "model" ? "open" : ""}><summary>工作指令与 Skills</summary>
-    <div class="stack"><small>仅文本模型使用以下指令。本地规则按角色生成固定格式的清单或统计表。</small>
-    ${area("工作指令", "instructions", agent.instructions, "仅作为本次模型输入", true, 4000)}
-    ${area("Skills 文本", "skills", agent.skills, "可选，不执行脚本或安装工具", true, 4000)}</div></details>`,
+    inspector("工作指令与 Skills",
+      "<small>仅文本模型使用以下指令。本地规则按角色生成固定格式的清单或统计表。</small>" +
+      area("工作指令", "instructions", agent.instructions, "仅作为本次模型输入", true, 4000) +
+      area("Skills 文本", "skills", agent.skills, "可选，不执行脚本或安装工具", true, 4000), agent.engine === "model"),
     body => save(editing ? "agents/" + agent.id : "agents", {...body, version: editing ? agent.version : undefined}),
     editing ? "保存新版本" : "保存定义");
   const role = form.elements.namedItem("role");
@@ -95,14 +98,15 @@ function assign(ctx, project) {
   const comparisons = data.comparisons.filter(c => c.project === project);
   const form = dialog("新增委派", input("任务名称", "title", "", "例如　核对第三组评测") +
     agentSelect(agents) + modelHint(data) + '<div id="assignment-hint"></div>' +
-    `<label id="comparison-choice">实验范围<select name="comparison">
+    `<label class="fastui-field" id="comparison-choice">实验范围<select class="fastui-select" aria-label="实验范围" name="comparison">
       <option value="">本课题的所有已登记比较组</option>
       ${comparisons.map(c => option(c.sample, `${c.protocol} · ${c.metric} · ${c.confirmed}/${c.total}`)).join("")}
     </select></label>` +
-    `<label id="reviewer-choice">通过前复核<select name="reviewer">
+    `<label class="fastui-field" id="reviewer-choice">通过前复核
+      <select class="fastui-select" aria-label="通过前复核" aria-describedby="reviewer-note" name="reviewer">
       <option value="">由我直接复核</option>${reviewers.map(a =>
         option(a.id, `${a.name} · ${mode(a)} · v${a.version}`)).join("")}
-    </select><small>指定后，必须先取得复核意见才能通过。模型意见仍需你确认。</small></label>` +
+    </select><small id="reviewer-note">指定后，必须先取得复核意见才能通过。模型意见仍需你确认。</small></label>` +
     area("验收要求", "acceptance", "", "要交什么，如何确认完整？", false, 600) +
     area("补充说明（可选）", "brief", "", "限定任务范围或说明已知问题", true, 2000) +
     checkList("前置成果（可多选）", "depends", parents),
@@ -129,12 +133,12 @@ function attemptText(data, row) {
   return `<article class="result-block"><small>${esc(row.agent.name)} v${row.agent.version}
     · ${esc(row.model || "本地规则")} · ${when(row.updated)}</small>
     <pre>${esc(row.text || row.reason || "尚未交付")}</pre>
-    ${row.refs.length ? `<details><summary>输入版本 · ${row.refs.length}</summary>${row.refs.map(ref => {
+    ${row.refs.length ? inspector(`输入版本 · ${row.refs.length}`, row.refs.map(ref => {
       const [kind, identifier] = ref.split("/");
       const current = byId(data[kind] || [], identifier.split("@")[0]);
       const label = current?.group || current?.title || current?.agent?.name || kind;
-      return button("revision", esc(label) + " · v" + identifier.split("@")[1], ref, "plain");
-    }).join("")}</details>` : ""}</article>`;
+      return button("revision", esc(label) + " · v" + identifier.split("@")[1], ref, "quiet");
+    }).join("")) : ""}</article>`;
 }
 
 function showJob(ctx, job) {
@@ -148,8 +152,8 @@ function showJob(ctx, job) {
   const unavailable = needsReview && job.reviewer.engine === "model" && !data.model;
   const actions = [];
   if (!done) {
-    actions.push(button("reassign", "改派", id, "plain"));
-    actions.push(button("cancel", "取消委派", id, "plain danger"));
+    actions.push(button("reassign", "改派", id, "quiet"));
+    actions.push(button("cancel", "取消委派", id, "danger"));
     actions.push(status === "paused" ? button("resume", "恢复", id) : button("pause", "暂停", id));
   }
   if (["ready", "returned", "failed"].includes(status)) actions.push(button("run", "派发一次", id, "primary"));
@@ -161,22 +165,21 @@ function showJob(ctx, job) {
     <small>v${agent.version}　·　${mode(agent)}　·　${job.output}</small></div>
     <div><b>验收要求</b><p>${esc(job.acceptance)}</p>${job.brief ? `<p>${esc(job.brief)}</p>` : ""}</div>
     ${job.comparison ? `<p>限定实验范围　${esc(job.comparison.protocol)} · ${esc(job.comparison.metric)}</p>` : ""}
-    ${job.reason ? `<p class="info">${esc(job.reason)}</p>` : ""}
+    ${job.reason ? `<p class="fastui-alert info">${esc(job.reason)}</p>` : ""}
     ${parents.length ? `<section><b>前置任务</b>${jobRows(parents)}</section>` : ""}
     ${latest ? attemptText(data, latest) : ""}
-    ${job.reviewer ? `<aside class="info"><b>复核 · ${esc(job.reviewer.name)} v${job.reviewer.version} · ${mode(job.reviewer)}</b>
+    ${job.reviewer ? `<aside class="fastui-alert info"><b>复核 · ${esc(job.reviewer.name)} v${job.reviewer.version} · ${mode(job.reviewer)}</b>
       <pre>${esc(latest?.check?.text || "复核意见到达后，仍需你作最终确认。")}</pre>
       <small>${unavailable ? "文本模型未配置，请更换为本地规则复核者。无需重新执行原任务。" :
         "不同定义可以使用相同模型。此步骤只提供检查意见。"}</small>
       ${needsReview ? button("replace-reviewer", "更换复核者", id) : ""}</aside>` : ""}
-    <details><summary>执行权限与定义快照</summary>${permission(agent.role)}
-      <pre>${esc([agent.description, agent.instructions, agent.skills].filter(Boolean).join("\n"))}</pre>
-    </details>
-    ${old.length ? `<details><summary>历史交付 · ${old.length}</summary>${old.map(row =>
+    ${inspector("执行权限与定义快照", permission(agent.role) +
+      `<pre>${esc([agent.description, agent.instructions, agent.skills].filter(Boolean).join("\n"))}</pre>`)}
+    ${old.length ? inspector(`历史交付 · ${old.length}`, old.map(row =>
       badge(row.status) + attemptText(data, row) +
       (row.check?.text ? `<pre>${esc(row.check.reviewer.name)}　${esc(row.check.text)}</pre>` : "") +
-      `<small>${esc(row.reason)}</small>`).join("")}</details>` : ""}
-    ${link(projectUrl(job.project, "work"), "查看课题分工", "plain")}`, null, "", actions.join(""));
+      `<small>${esc(row.reason)}</small>`).join("")) : ""}
+    ${link(projectUrl(job.project, "work"), "查看课题分工", "quiet")}`, null, "", {footer: actions.join("")});
   if (job.status === "running") form.dataset.followJob = id;
 }
 
@@ -194,15 +197,15 @@ export function delegation(ctx, cmd, id) {
     const executions = jobs.filter(j => j.agent.id === id);
     const reviews = jobs.filter(j => j.reviewer?.id === id);
     return dialog(a.name, permission(a.role) + `<pre>${esc([a.description, a.instructions, a.skills].filter(Boolean).join("\n"))}</pre>
-      ${button("revision", "查看定义版本", "agents/" + id + "@" + a.version, "plain")}
+      ${button("revision", "查看定义版本", "agents/" + id + "@" + a.version, "quiet")}
       <b>负责执行 · ${executions.length}</b>${jobRows(executions)}
       ${reviews.length ? `<b>指定复核 · ${reviews.length}</b>${jobRows(reviews)}` : ""}`, null, "",
-      a.archived ? button("restore", "恢复", id) : button("archive", "归档", id, "danger") + button("agent-edit", "编辑", id));
+      {footer: a.archived ? button("restore", "恢复", id) : button("archive", "归档", id, "danger") + button("agent-edit", "编辑", id)});
   }
   if (cmd === "archive" || cmd === "restore") {
     return dialog(captions[cmd] + "定义", `<p>${esc(a.name)} · v${a.version}</p>
       <p>归档后不能用于新的委派，已发出的任务仍保留原版本。</p>`,
-      () => save(`agents/${id}/${cmd}`, {version: a.version}), "确认" + captions[cmd]);
+      () => save(`agents/${id}/${cmd}`, {version: a.version}), "确认" + captions[cmd], {danger: cmd === "archive"});
   }
   const job = byId(data.assignments, id);
   if (!job) return;
@@ -239,5 +242,5 @@ export function delegation(ctx, cmd, id) {
     "此操作只影响当前委派。已发送的模型请求可能继续运行，撤回后的响应不会写入。";
   return dialog(captions[cmd] + " · " + job.title, `<p>${intro}</p>` +
     (review ? area("复核意见", "reason", "", "写明依据或需要补充的内容") : ""),
-    update, "确认" + captions[cmd]);
+    update, "确认" + captions[cmd], {danger: cmd === "cancel"});
 }

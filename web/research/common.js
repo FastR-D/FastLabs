@@ -23,6 +23,10 @@ export function icon(name, size = 17) {
     <path d="${paths[name]}"/></svg>`;
 }
 
+const roleIcons = {coordinator: "agents", literature: "search", experiment: "experiments",
+  analysis: "overview", writer: "reports", reviewer: "check"};
+export const roleIcon = (role, size) => icon(roleIcons[role] || "agents", size);
+
 export const labels = {
   ready: "待派发", waiting: "等前置任务", paused: "已暂停", running: "运行中",
   review: "待我复核", accepted: "已通过", returned: "已退回", failed: "失败",
@@ -35,18 +39,35 @@ export const labels = {
 
 export const byId = (rows, id) => rows.find(row => row.id === id);
 export const inProject = (rows, id) => rows.filter(row => !id || row.project === id);
-export const badge = status => `<span class="chip is-${esc(status)}">${esc(labels[status] || status)}</span>`;
+export function badge(status) {
+  let tone = "";
+  if (["accepted", "confirmed", "completed"].includes(status)) tone = " fastui-tone-success";
+  if (["failed", "missing"].includes(status)) tone = " fastui-tone-danger";
+  if (["review", "unchecked", "unknown", "returned", "needs_attention", "silent", "expired"].includes(status)) {
+    tone = " fastui-tone-warning";
+  }
+  return `<span class="fastui-badge${tone} chip is-${esc(status)}">${esc(labels[status] || status)}</span>`;
+}
 export const when = value => value ? new Date(value).toLocaleString("zh-CN", {
   month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
 }) : "—";
-export const link = (url, text, kind = "") => `<a class="btn ${kind}" href="${esc(url)}">${text}</a>`;
+const variants = {
+  primary: "fastui-button--primary", danger: "fastui-button--danger",
+  quiet: "fastui-button--quiet", icon: "fastui-button--icon",
+};
+const buttonClass = kind => kind ? "fastui-button " + variants[kind] : "fastui-button";
+export const link = (url, text, kind = "") => `<a class="${buttonClass(kind)}" href="${esc(url)}">${text}</a>`;
 export const button = (cmd, text, id = "", kind = "") =>
-  `<button type="button" data-cmd="${cmd}" data-id="${esc(id)}" class="btn ${kind}">${text}</button>`;
-export const empty = text => `<p class="nothing">${esc(text)}</p>`;
+  `<button type="button" data-cmd="${cmd}" data-id="${esc(id)}" class="${buttonClass(kind)}">${text}</button>`;
+export const segments = (title, cmd, items, selected) =>
+  `<div class="fastui-segments switch" role="group" aria-label="${esc(title)}">${items.map(([key, text]) =>
+    `<button class="fastui-segment" type="button" data-cmd="${cmd}" data-id="${esc(key)}"
+      aria-pressed="${key === selected}">${esc(text)}</button>`).join("")}</div>`;
+export const empty = text => `<p class="fastui-empty nothing">${esc(text)}</p>`;
 export const card = (label, body, action = "", cls = "") =>
-  `<section class="sheet ${cls}"><header class="sheet-head"><h2>${label}</h2>${action}</header>${body}</section>`;
+  `<section class="fastui-section sheet ${cls}"><header class="sheet-head"><h2 class="fastui-heading">${label}</h2>${action}</header>${body}</section>`;
 export const heading = (title, details, actions) =>
-  `<header class="headline"><div><h1>${esc(title)}</h1>${details ? `<p>${esc(details)}</p>` : ""}</div>
+  `<header class="headline"><div><h1 class="fastui-heading">${esc(title)}</h1>${details ? `<p>${esc(details)}</p>` : ""}</div>
     <div class="tools">${actions}</div></header>`;
 export const projectUrl = (id, tab = "overview") => `#project/${id}/${tab}`;
 
@@ -58,14 +79,16 @@ export function statusOf(row) {
 }
 
 export const input = (title, name, value = "", hint = "", optional = false, max = 100, type = "text") =>
-  `<label>${title}<input name="${name}" value="${esc(value)}" type="${type}" placeholder="${esc(hint)}"
+  `<label class="fastui-field">${title}<input class="fastui-input" name="${name}" value="${esc(value)}" type="${type}" placeholder="${esc(hint)}"
     maxlength="${max}" ${optional ? "" : "required"}></label>`;
 export const area = (title, name, value = "", hint = "", optional = false, max = 800) =>
-  `<label>${title}<textarea rows="3" name="${name}" placeholder="${esc(hint)}" maxlength="${max}"
+  `<label class="fastui-field">${title}<textarea class="fastui-textarea" rows="3" name="${name}" placeholder="${esc(hint)}" maxlength="${max}"
     ${optional ? "" : "required"}>${esc(value)}</textarea></label>`;
 export const option = (value, title, selected) =>
   `<option value="${esc(value)}" ${value === selected ? "selected" : ""}>${esc(title)}</option>`;
-export const select = (title, name, options) => `<label>${title}<select required name="${name}">${options}</select></label>`;
-export const checkList = (title, name, rows, ids = []) => rows.length ? `<fieldset><legend>${title}</legend>
-   ${rows.map(row => `<label class="pick"><input type="checkbox" name="${name}" value="${esc(row.id)}"
+export const select = (title, name, options) =>
+  `<label class="fastui-field">${esc(title)}<select class="fastui-select" aria-label="${esc(title)}"
+    required name="${name}">${options}</select></label>`;
+export const checkList = (title, name, rows, ids = []) => rows.length ? `<fieldset class="fastui-fieldset"><legend class="fastui-legend">${title}</legend>
+   ${rows.map(row => `<label class="fastui-field pick"><input class="fastui-input" type="checkbox" name="${name}" value="${esc(row.id)}"
     ${ids.includes(row.id) ? "checked" : ""}>${esc(row.title)} ${badge(row.status)}</label>`).join("")}</fieldset>` : "";

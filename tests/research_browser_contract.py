@@ -61,7 +61,7 @@ def test_research_workspace(tmp_path, monkeypatch):
         dialog.get_by_label("复核意见").fill("确认收悉")
         dialog.get_by_role("button", name="确认通过").click()
         expect(page.get_by_text("已通过", exact=True).first).to_be_visible()
-        page.get_by_role("link", name="实验", exact=True).click()
+        page.get_by_role("tab", name="实验", exact=True).click()
         page.get_by_role("button", name="导入 CSV").click()
         dialog.get_by_label("CSV 内容").fill(
             "protocol,metric,group,baseline,result,status,source\n"
@@ -91,7 +91,7 @@ def test_research_workspace(tmp_path, monkeypatch):
         dialog.get_by_label("运行状态").select_option("finished")
         expect(dialog.get_by_label("实验值")).to_have_value("")
         dialog.get_by_role("button", name="取消", exact=True).click()
-        page.get_by_role("link", name="证据与文稿").click()
+        page.get_by_role("tab", name="证据与文稿").click()
         searches = []
 
         def search(route):

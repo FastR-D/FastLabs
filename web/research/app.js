@@ -1,3 +1,4 @@
+import {disposeSelect, enhanceSelect, syncDialog, tabNavigationIndex} from "/fastui/index.js";
 import {area, button, byId, checkList, empty, esc, icon, input, labels, projectUrl, when} from "./common.js";
 import {inbox, navigation, nav, overview, projectPanel} from "./panels.js";
 import {delegation, library, workPanel} from "./delegation.js";
@@ -12,7 +13,7 @@ let days = 7;
 
 function notice(text) {
   const message = document.createElement("div");
-  message.className = "toast";
+  message.className = "fastui-alert fastui-tone-danger toast";
   message.textContent = text;
   document.getElementById("notices").append(message);
   setTimeout(() => message.remove(), 3600);
@@ -51,6 +52,7 @@ function render() {
   else content = empty("没有找到该页面。");
   document.title = (project?.title || nav[page] || "科研工作台") + " · FastLab";
   main.innerHTML = content;
+  main.removeAttribute("aria-busy");
   const add = document.querySelector(".rail-title button");
   if (add) add.setAttribute("aria-label", "快速创建课题");
 }
@@ -82,32 +84,46 @@ async function save(path, body) {
   return result;
 }
 
-function dialog(title, html, submit, label = "保存", footer = "") {
-  editor.innerHTML = `<form>
-    <header><h2 id="dialog-title">${esc(title)}</h2><button class="btn plain" type="button" aria-label="关闭" data-cmd="close">${icon("close")}</button></header>
-    <section class="form-stack">${html}<p role="alert" class="error"></p></section>
-    <footer>${footer}${submit ? `<button type="button" data-cmd="close" class="btn">取消</button>
-      <button class="btn primary" type="submit">${esc(label)}</button>` : ""}</footer>
-    </form>`;
+function clearEditor() {
+  editor.querySelectorAll(".fastui-select").forEach(disposeSelect);
+  editor.replaceChildren();
+}
+
+editor.addEventListener("close", () => {
+  if (!editor.open) clearEditor();
+});
+
+function dialog(title, html, submit, label = "保存", {footer = "", danger = false} = {}) {
+  clearEditor();
+  editor.innerHTML = `<header><h2 class="fastui-heading" id="dialog-title">${esc(title)}</h2>
+      <button class="fastui-button fastui-button--icon" type="button" aria-label="关闭" data-cmd="close">${icon("close")}</button></header>
+    <form id="editor-body" class="fastui-modal-body form-stack">${html}<p role="alert" class="fastui-alert fastui-tone-danger error"></p></form>
+    <footer>${footer}${submit ? `${button("close", "取消")}
+      <button class="fastui-button ${danger ? "fastui-button--danger" : "fastui-button--primary"}"
+        type="submit" form="editor-body">${esc(label)}</button>` : ""}</footer>`;
   const form = editor.querySelector("form");
+  form.querySelectorAll(".fastui-select").forEach(enhanceSelect);
   form.onsubmit = async event => {
     event.preventDefault();
     if (!submit || form.getAttribute("aria-busy") === "true") return;
     const fields = new FormData(form);
     form.setAttribute("aria-busy", "true");
-    form.querySelectorAll("button").forEach(b => b.disabled = true);
+    const buttons = editor.querySelectorAll("button:enabled");
+    buttons.forEach(b => b.disabled = true);
     try {
       const result = await submit(Object.fromEntries(fields), fields);
-      if (form.isConnected && result !== false) editor.close();
+      if (form.isConnected && result !== false) syncDialog(editor, false);
     } catch (error) {
       form.querySelector(".error").textContent = error.message;
       form.querySelector(".error").scrollIntoView({block: "nearest"});
     } finally {
       form.removeAttribute("aria-busy");
-      form.querySelectorAll("button").forEach(b => b.disabled = false);
+      buttons.forEach(b => b.disabled = false);
     }
   };
-  if (!editor.open) editor.showModal();
+  syncDialog(editor, true);
+  const first = form.querySelector("input:enabled, select:enabled, textarea:enabled");
+  (first || editor.querySelector("header button")).focus({preventScroll: true});
   editor.scrollTop = 0;
   return form;
 }
@@ -141,11 +157,12 @@ async function action(cmd, id) {
     return dialog((row.name || row.title || row.group || row.agent?.name) + " · v" + row.version,
       `<small>${when(row.updated)}　${row.version === latest ? "当前版本" : "历史快照"}
       ${esc(labels[row.status] || "")} ${row.confirmed ? "已核对" : ""}</small>` + lines.join(""), null, "",
-      (row.version > 1 ? move(row.version - 1, "上一版") : "") +
-      (row.version < latest ? move(row.version + 1, "下一版") : ""));
+      {footer: (row.version > 1 ? move(row.version - 1, "上一版") : "") +
+        (row.version < latest ? move(row.version + 1, "下一版") : "")});
   }
   if (cmd === "refresh") return refresh(true);
-  if (cmd === "close") return editor.close();
+  if (cmd === "browse-agents") { archived = false; location.hash = "agents"; return; }
+  if (cmd === "close") return syncDialog(editor, false);
   if (cmd === "new-project") return projectForm();
   if (cmd === "edit-project") return projectForm(byId(data.projects, id));
   if (cmd === "filter") { filter = id; render(); return; }
@@ -166,25 +183,50 @@ async function action(cmd, id) {
   return delegation({data, dialog, save, run}, cmd, id);
 }
 
+main.addEventListener("keydown", event => {
+  if (!event.target.matches(".fastui-tab")) return;
+  const tabs = Array.from(main.querySelectorAll(".fastui-tab"));
+  const index = tabNavigationIndex(event.key, tabs.indexOf(event.target), tabs, main.matches(":dir(rtl)"));
+  if (index < 0) return;
+  event.preventDefault();
+  tabs[index].click();
+});
+
 document.addEventListener("click", async event => {
+  const tab = event.target.closest("[data-tab-url]");
+  if (tab) {
+    tab.focus({preventScroll: true});
+    location.hash = tab.dataset.tabUrl;
+    return;
+  }
   const target = event.target.closest('#editor a[href^="#"]');
-  if (target && target.hash === location.hash) editor.close();
+  if (target && target.hash === location.hash) syncDialog(editor, false);
   const trigger = event.target.closest("[data-cmd]");
-  if (!trigger || trigger.disabled) return;
-  trigger.disabled = true;
+  if (!trigger || trigger.disabled || trigger.hasAttribute("aria-busy")) return;
+  trigger.setAttribute("aria-busy", "true");
   try {
     await action(trigger.dataset.cmd, trigger.dataset.id);
+    if (trigger.classList.contains("fastui-segment")) {
+      main.querySelector(".fastui-segment[aria-pressed=true]")?.focus({preventScroll: true});
+    }
   } catch (error) {
     if (editor.open) editor.querySelector(".error").textContent = error.message;
     else notice(error.message);
-  } finally { trigger.disabled = false; }
+  } finally { trigger.removeAttribute("aria-busy"); }
 });
 window.addEventListener("hashchange", () => {
-  editor.close();
+  const switchingTabs = document.activeElement?.matches(".fastui-tab");
+  syncDialog(editor, false);
   filter = "all";
   render();
-  main.focus({preventScroll: true});
-  window.scrollTo(0, 0);
+  const selected = main.querySelector(".fastui-tab[aria-selected=true]");
+  if (switchingTabs && selected) {
+    selected.focus({preventScroll: true});
+    selected.scrollIntoView({block: "nearest", inline: "nearest"});
+  } else {
+    main.focus({preventScroll: true});
+    window.scrollTo(0, 0);
+  }
 });
 
 async function start() {
@@ -204,6 +246,9 @@ async function start() {
         }
       }).catch(() => {});
     }, 15000);
-  } catch (error) { main.innerHTML = empty(error.message); }
+  } catch (error) {
+    main.removeAttribute("aria-busy");
+    main.innerHTML = empty(error.message);
+  }
 }
 start();

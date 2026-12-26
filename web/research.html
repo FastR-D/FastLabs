@@ -14,26 +14,26 @@
     <div class="app-shell">
       <aside class="rail">
         <header class="brand">
-          <a class="brand-mark" href="#overview" aria-label="FastLab 研究总览">FL</a>
+          <a class="fastui-button fastui-button--primary brand-mark" href="#overview" aria-label="FastLab 研究总览">FL</a>
           <strong>FastLab</strong>
         </header>
         <nav id="nav" aria-label="科研导航"></nav>
         <nav id="projects" aria-label="常用课题"></nav>
-        <a href="/" class="nav-item back">返回代码任务</a>
+        <a href="/" class="fastui-list-row nav-item back">返回代码任务</a>
       </aside>
       <section class="desk">
-        <header class="ribbon">
+        <header class="fastui-toolbar ribbon">
           <div id="crumb">科研工作台</div>
-          <div class="sync"><span id="synced"></span><button type="button" data-cmd="refresh">刷新</button></div>
+          <div class="sync"><span id="synced"></span><button type="button" class="fastui-button fastui-button--quiet" data-cmd="refresh">刷新</button></div>
         </header>
-        <main id="main-content" tabindex="-1" aria-label="科研工作台">
-          <p aria-live="polite">正在打开科研工作台…</p>
+        <main id="main-content" tabindex="-1" aria-label="科研工作台" aria-busy="true">
+          <p class="fastui-loading" role="status"><span class="fastui-spinner" aria-hidden="true"></span>正在打开科研工作台…</p>
         </main>
       </section>
     </div>
-    <dialog id="editor" aria-labelledby="dialog-title"></dialog>
+    <dialog id="editor" class="fastui-dialog" aria-labelledby="dialog-title"></dialog>
     <div class="toast-region" id="notices" role="status" aria-live="polite"></div>
-    <script src="/accounts.js" defer></script>
+    <script type="module" src="/accounts.js"></script>
     <script type="module" src="/research/app.js"></script>
     <script type="module" src="/activity.js"></script>
   </body>

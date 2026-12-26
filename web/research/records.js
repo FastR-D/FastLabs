@@ -1,5 +1,5 @@
 import {area, badge, button, byId, card, empty, esc, heading, icon, inProject, input,
-        link, projectUrl, statusOf, labels, when} from "./common.js";
+        link, projectUrl, segments, statusOf, labels, when} from "./common.js";
 
 export function evidence(data, p) {
   const sources = inProject(data.sources, p.id);
@@ -9,16 +9,16 @@ export function evidence(data, p) {
       <b>${esc(row.title)}</b></div>
     <p>${esc(row.finding || "尚未登记发现")}</p>
     <small>${esc(row.locator || "尚未定位原文")}</small>
-    <div class="tools"><a class="btn" href="${esc(row.link)}" rel="noopener noreferrer" target="_blank">打开原文</a>
-    ${button("edit-source", "编辑", row.id, "plain")}
-    ${button("revision", "版本记录", "sources/" + row.id + "@" + row.version, "plain")}
-    ${row.confirmed ? "" : button("confirm-source", "核对原文", row.id, "plain")}</div></article>`).join("");
+    <div class="tools"><a class="fastui-button" href="${esc(row.link)}" rel="noopener noreferrer" target="_blank">打开原文</a>
+    ${button("edit-source", "编辑", row.id, "quiet")}
+    ${button("revision", "版本记录", "sources/" + row.id + "@" + row.version, "quiet")}
+    ${row.confirmed ? "" : button("confirm-source", "核对原文", row.id, "quiet")}</div></article>`).join("");
   return `<div class="tools">${button("new-source", icon("plus") + "添加文献", p.id, "primary")}
     ${button("search", icon("search") + "检索文献", p.id)}</div>
     <div class="split">${card("文献与证据", entries || empty("添加原文链接、页码和发现。未经核对的材料不会进入写作。"))}
-    ${card("文稿草案", drafts.map(d => `<button class="line" data-cmd="job" data-id="${d.id}">
+    ${card("文稿草案", drafts.map(d => `<button type="button" class="fastui-list-row line" data-cmd="job" data-id="${d.id}">
       <span class="grow"><b>${esc(d.title)}</b><small>${esc(d.agent.name)}</small></span>${badge(d.status)}</button>`).join("")
-      || empty("将写作任务交给 Agent，草稿会保存在这里。"), button("assign", "新增委派", p.id, "plain"))}</div>`;
+      || empty("将写作任务交给 Agent，草稿会保存在这里。"), button("assign", "新增委派", p.id, "quiet"))}</div>`;
 }
 
 function search(ctx, project) {
@@ -29,8 +29,8 @@ function search(ctx, project) {
       const field = form.querySelector("#search-results");
       const params = new URLSearchParams({"query.bibliographic": query.trim(), rows: "8",
         select: "DOI,title,author,published"});
-      field.textContent = "正在查询…";
-      const fallback = `<a class="btn" href="https://www.semanticscholar.org/search?q=${encodeURIComponent(query.trim())}"
+      field.innerHTML = '<span class="fastui-loading"><span class="fastui-spinner" aria-hidden="true"></span>正在查询…</span>';
+      const fallback = `<a class="fastui-button" href="https://www.semanticscholar.org/search?q=${encodeURIComponent(query.trim())}"
         target="_blank" rel="noopener noreferrer">在 Semantic Scholar 中查看</a>`;
       try {
         const response = await fetch("https://api.crossref.org/works?" + params, {
@@ -44,7 +44,7 @@ function search(ctx, project) {
           const year = item.published?.["date-parts"]?.[0]?.[0] || "";
           return `<article class="source"><b>${esc(item.title[0])}</b>
             <p>${esc(author?.family || author?.name)} ${esc(year)} · ${esc(item.DOI)}</p>
-            <button class="btn" type="button" data-result="${index}">选用此条</button></article>`;
+            <button class="fastui-button" type="button" data-result="${index}">选用此条</button></article>`;
         }).join("") || empty("没有找到含 DOI 的候选。");
         field.insertAdjacentHTML("beforeend", fallback);
         field.onclick = event => {
@@ -67,7 +67,7 @@ export function sourceAction(ctx, cmd, id, candidate) {
   const row = byId(ctx.data.sources, id);
   if (cmd === "confirm-source") {
     return ctx.dialog("核对原文", `<b>${esc(row.title)}</b><p>${esc(row.locator || "请先编辑并补充原文位置。")}</p>
-      <p>${esc(row.finding)}</p><a class="btn" href="${esc(row.link)}" rel="noopener noreferrer" target="_blank">打开原文核查</a>`,
+      <p>${esc(row.finding)}</p><a class="fastui-button" href="${esc(row.link)}" rel="noopener noreferrer" target="_blank">打开原文核查</a>`,
       () => ctx.save("sources/" + id + "/confirm", {version: row.version}), "确认已核对");
   }
   if (cmd === "search") return search(ctx, id);
@@ -141,10 +141,9 @@ export function report(data, days, exportFile = false) {
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     return;
   }
-  const tools = `<div class="switch">${[1, 7].map(n => `<button type="button" data-cmd="range" data-id="${n}"
-    aria-pressed="${n === days}">${n === 1 ? "日报" : "周报"}</button>`).join("")}</div>`;
+  const tools = segments("报告周期", "range", [[1, "日报"], [7, "周报"]], days);
   return heading(dated, note, tools + button("download", icon("down") + "导出 Markdown", "", "primary")) +
     (list.map(([p, groups]) => card(esc(p.title), `<article class="report">${groups.map(([name, values]) =>
-      `<section><h3>${name}</h3><ul>${values.map(v => `<li>${esc(v)}</li>`).join("")}</ul></section>`).join("")}</article>`,
-    link(projectUrl(p.id), "回到课题" + icon("arrow"), "plain"))).join("") || empty("还没有可以汇报的课题。"));
+      `<section><h3 class="fastui-heading">${name}</h3><ul>${values.map(v => `<li>${esc(v)}</li>`).join("")}</ul></section>`).join("")}</article>`,
+    link(projectUrl(p.id), "回到课题" + icon("arrow"), "quiet"))).join("") || empty("还没有可以汇报的课题。"));
 }
