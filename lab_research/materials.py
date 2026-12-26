@@ -43,6 +43,9 @@ def prepare(ledger, item, parents):
                            f"{row['source']} {row['progress']}")
         context.extend(summary(group) for group in compare(rows))
         context.append("仅为配对描述，未做显著性检验。")
+        # Predecessors gate dispatch only. Their text may contain unverified
+        # sources or results from outside this assignment's comparison.
+        return {"text": "\n\n".join(context), "refs": refs}
     if role == "coordinator":
         others = [child for child in ledger.all("assignments", project_id) if child["id"] != item["id"]]
         context.extend(f"· {job['title']} · {job['agent']['name']} · {job['status']}" for job in others)
