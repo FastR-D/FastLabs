@@ -53,6 +53,12 @@ def compare(rows):
     return results
 
 
+def difference(row):
+    if row["baseline"] is None or row["result"] is None or row["status"] != "finished":
+        return None
+    return format(Decimal(row["result"]) - Decimal(row["baseline"]), "+f")
+
+
 def summary(group):
     label = f"{group['protocol']} · {group['metric']} · 已核对 {group['confirmed']}/{group['total']}"
     if group["mean"] is None:

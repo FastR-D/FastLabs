@@ -24,6 +24,8 @@ class ResearchWorkspace:
                 db.execute("BEGIN IMMEDIATE")
                 seed(ledger)
             rows = ledger.all("experiments")
+            for row in rows:
+                row["difference"] = experiments.difference(row)
             return {"projects": ledger.all("projects"), "events": ledger.events(),
                     "codeTasks": ledger.code_tasks(),
                     "experiments": rows, "comparisons": experiments.compare(rows),

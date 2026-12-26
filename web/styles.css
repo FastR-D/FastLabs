@@ -78,6 +78,14 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   width: 100%; border: 0; cursor: pointer; text-align: left;
 }
 .mobile-settings-button { display: none; }
+.research-entry {
+  display: flex; gap: 9px; align-items: center; justify-content: center;
+  background: var(--fastui-selected); color: var(--blue); padding: 10px;
+  font-size: 14px; font-weight: 600; text-decoration: none; margin-bottom: 10px;
+  border: 1px solid transparent; border-radius: var(--fastui-radius-control);
+}
+.research-entry:hover { border-color: var(--blue); }
+[data-fastui-theme="dark"] .research-entry { color: #95ccff; }
 .new-task-button {
   display: flex; align-items: center; justify-content: center; gap: 8px;
   padding: 11px 14px; border-radius: 6px; color: var(--fastui-on-primary); background: var(--fastui-primary);

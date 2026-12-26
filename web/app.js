@@ -625,6 +625,12 @@ document.addEventListener("click", async (event) => {
 async function start() {
   try {
     await refresh({ keepPage: false });
+    const linked = new URLSearchParams(location.search).get("task");
+    if (linked && state.tasks.some(task => task.id === linked)) {
+      state.page = "task";
+      state.selectedTaskId = linked;
+      await render();
+    }
     state.timer = setInterval(() => refresh({ respectEditing: true }).catch(() => {}), 2500);
   } catch (error) {
     main.innerHTML = `<section class="empty-state"><h2>FastLab 暂时不可用</h2><p>${escapeHtml(error.message)}</p></section>`;
