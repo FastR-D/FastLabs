@@ -135,7 +135,9 @@ export function experimentAction(ctx, cmd, id) {
         ctx.dialog("回传凭据 · 仅显示一次", `<p>将凭据保存为执行端的 FASTLAB_REPORT_TOKEN 环境变量，避免放入代码或日志。</p>
           <textarea aria-label="回传凭据" readonly>${esc(result.token)}</textarea>
           <p class="hint">回传地址</p><pre>${esc(location.origin)}/api/experiment-observations</pre>
-          <p>使用仓库中的 scripts/report_experiment.py。远程服务器需能访问该地址，回环地址仅适用于本机。</p>`);
+          <p>在执行端设置 FASTLAB_REPORT_URL。远程服务器需能访问该地址，回环地址仅适用于本机。</p>
+          <a class="btn" href="/api/research/report-client" download>下载回传工具</a>
+          <pre>python report_experiment.py --watch progress.json</pre>`);
       }
     }, revoke ? "确认撤销" : "确认签发");
   }

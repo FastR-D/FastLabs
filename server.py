@@ -39,7 +39,7 @@ from feishu_gateway import FeishuGateway
 from feishu_help import help_payload as feishu_help_payload
 from fastcas_pairing import FastCASPairing
 from web_accounts import WebAccounts
-from lab_research import Conflict, ResearchWorkspace
+from lab_research import Conflict, ResearchWorkspace, report_experiment
 from lab_research.reporters import observe
 from lab_research.runner import TextModel
 
@@ -3768,6 +3768,15 @@ class FastLabHandler(BaseHTTPRequestHandler):
                 return self.json_response(200, self.app.health_payload())
             if path == "/api/research":
                 return self.json_response(200, self.app.research.view(self.research_owner()))
+            if path == "/api/research/report-client":
+                self.research_owner()
+                script = Path(report_experiment.__file__).read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Disposition", 'attachment; filename="report_experiment.py"')
+                self.send_header("Content-Length", str(len(script)))
+                self.end_headers()
+                self.wfile.write(script)
             if path == "/api/repositories":
                 return self.json_response(200, {"repositories": self.app.list_repositories()})
             if path == "/api/help/feishu":

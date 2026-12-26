@@ -103,3 +103,31 @@ def test_hosted_owners_cannot_bind_someone_elses_git_task_or_read_private_projec
                     assert client.post("/api/research/projects", json=data).status_code == 404
                     path = f"/api/research/projects/{project['id']}"
                     assert client.post(path, json={**data, "version": 1}).status_code == 404
+
+
+def test_standalone_reporter_delivers_and_seals_a_finished_pair(tmp_path, monkeypatch):
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    with serve(tmp_path, monkeypatch) as (origin, app):
+        def change(path, **fields):
+            return app.research.change("local", path, fields)
+
+        project = change("projects", title="Scope", question="Effect?")
+        row = change(f"projects/{project['id']}/experiments", protocol="Test", metric="Score",
+                     group="S1", status="running", baseline="1.00", source="scores.csv")
+        grant = change(f"experiments/{row['id']}/reporter", version=row["version"])
+        watch = tmp_path / "latest.json"
+        watch.write_text('{"seq":1, "status":"finished", "result":1.25}', encoding="utf-8")
+        script = Path(__file__).resolve().parents[1] / "lab_research" / "report_experiment.py"
+        process = subprocess.run([sys.executable, str(script), "--watch", str(watch)],
+            env={**os.environ, "FASTLAB_REPORT_URL": origin, "FASTLAB_REPORT_TOKEN": grant["token"]},
+            timeout=12, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        assert process.returncode == 0, process.stderr
+        assert grant["token"] not in process.stdout + process.stderr
+        view = app.research.view("local")
+        assert view["reporters"] == {}
+        assert view["experiments"][0]["difference"] == "+0.25"
+        assert not view["experiments"][0]["confirmed"]
