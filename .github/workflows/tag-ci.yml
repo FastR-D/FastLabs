@@ -30,11 +30,22 @@ jobs:
       - run: python -m pytest tests -q
         env:
           PYTHONPATH: vendor
-      - name: Check research browser modules
+      - name: Check browser modules
         run: |
-          for file in web/research/*.js; do
+          for file in web/*.js web/fastui/index.js web/research/*.js; do
             node --input-type=module --check < "$file"
           done
+      - name: Exercise FastUI and research workflows in Chromium
+        env:
+          PYTHONPATH: vendor
+        run: |
+          python -m pip install playwright==1.64.1
+          if command -v google-chrome >/dev/null; then
+            export FASTLAB_TEST_CHROMIUM="$(command -v google-chrome)"
+          else
+            python -m playwright install --only-shell chromium
+          fi
+          python -m pytest -q tests/fastui_browser_contract.py tests/research_browser_contract.py
       - name: Checkout pinned FastDeploy packager
         uses: actions/checkout@v4
         with:
@@ -52,6 +63,7 @@ jobs:
           test -f web/research.html
           test -f web/research/app.js
           test -f web/research/workspace.css
+          diff -r "$GITHUB_WORKSPACE/web/fastui" web/fastui
           PYTHONPATH="$runtime/vendor" python -c 'from server import FastLab, ResearchWorkspace, report_experiment'
       - uses: actions/upload-artifact@v4
         with:

@@ -86,5 +86,6 @@ python report_experiment.py --watch progress.json --interval 30
 ## 开发与验证
 
 - 工作区复用 FastLab 的 SQLite 存储、账号、请求校验和并发限制。课题记录、活动与回传授权保存在独立表中。一个数据库对应一个运行中的 FastLab 实例。重启后中断的模型请求需人工重派。
-- 依赖与持续集成保持一致，安装 requirements.txt、requirements-fastcas.txt 与 pytest 后，执行 `python -m pytest tests -q`。已配置 Playwright 和 Chromium 的机器可显式执行 `python -m pytest tests/research_browser_contract.py -q`，可用 `FASTLAB_TEST_CHROMIUM` 指向已有浏览器。浏览器用例使用临时数据库和固定检索样例。
+- 代码任务、科研和账号界面统一使用 [FastUI 0.5.0 原生组件](../web/FASTUI.md)。课题页签支持左右方向键、Home 和 End。触屏设备在 900 像素及以下使用 FastUI 的触控尺寸。
+- 依赖与持续集成保持一致，安装 requirements.txt、requirements-fastcas.txt 与 pytest 后，执行 `python -m pytest tests -q`。配置 Playwright 和 Chromium 后执行 `python -m pytest tests/fastui_browser_contract.py tests/research_browser_contract.py -q`，可用 `FASTLAB_TEST_CHROMIUM` 指向已有浏览器。浏览器用例使用临时数据库和固定检索样例。
 - FastDeploy 当前收录 web 与 vendor。流水线将 lab_research 复制进 vendor，并在打包后从解压目录验证入口与模块导入。手工打包也需保持这一目录结构。
