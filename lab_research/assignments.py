@@ -7,12 +7,24 @@ from .materials import prepare
 from .runner import prompt
 
 
-def selected_agent(ledger, body):
+def selected_agent(ledger, body, model_name):
     agent = ledger.get("agents", field(body, "agent"))
     check_version(agent, {"version": body.get("agentVersion")})
     if agent["archived"]:
         raise Conflict("已归档的 Agent 不能接受新委派。")
+    if agent["engine"] == "model" and not model_name:
+        raise Conflict("服务端未配置文本模型，请选择本地规则定义。")
     return agent
+
+
+def selected_reviewer(ledger, body, agent, model_name):
+    reviewer = selected_agent(ledger, {
+        "agent": body.get("reviewer"), "agentVersion": body.get("reviewerVersion"),
+    }, model_name)
+    if (reviewer["id"] == agent["id"] or reviewer["role"] != "reviewer"
+            or agent["role"] == "reviewer"):
+        raise ValueError("请选择单独的复核角色。复核任务不能递归派发。")
+    return reviewer
 
 
 def dependencies(ledger, project, ids):
@@ -25,9 +37,9 @@ def dependencies(ledger, project, ids):
     return rows
 
 
-def create(ledger, project, body):
+def create(ledger, project, body, model_name=""):
     ledger.get("projects", project)
-    agent = selected_agent(ledger, body)
+    agent = selected_agent(ledger, body, model_name)
     # Only existing tasks can be predecessors; this ordering rules out cycles.
     ids = body.get("depends", [])
     parents = dependencies(ledger, project, ids)
@@ -40,14 +52,7 @@ def create(ledger, project, body):
         if row["project"] != project or role not in {"experiment", "analysis"}:
             raise ValueError("只能选择本课题中适用于该角色的比较组。")
         comparison = {"protocol": row["protocol"], "metric": row["metric"]}
-    reviewer = None
-    if body.get("reviewer"):
-        reviewer = selected_agent(ledger, {
-            "agent": body["reviewer"], "agentVersion": body.get("reviewerVersion"),
-        })
-        if (reviewer["id"] == agent["id"] or reviewer["role"] != "reviewer"
-                or role == "reviewer"):
-            raise ValueError("请选择单独的复核角色。复核任务不能递归派发。")
+    reviewer = selected_reviewer(ledger, body, agent, model_name) if body.get("reviewer") else None
     if role == "reviewer" and not parents:
         raise ValueError("复核任务需要选择待核对的前置成果。")
     title = field(body, "title", 100)
@@ -154,7 +159,7 @@ def withdraw(ledger, item):
         ledger.put("attempts", {"status": "superseded"}, "", previous=attempt)
 
 
-def adjust(ledger, item, action, body):
+def adjust(ledger, item, action, body, model_name):
     status = item["status"]
     if status in {"accepted", "cancelled"}:
         raise Conflict("已结束的委派只能查看历史。")
@@ -172,8 +177,21 @@ def adjust(ledger, item, action, body):
             raise Conflict("只能恢复已暂停的委派。")
         fields.update(status=item["beforePause"])
         label = "恢复"
+    elif action == "replace-reviewer":
+        previous = item.get("reviewer")
+        if status != "review" or not previous:
+            raise Conflict("只能更换待复核交付的指定复核者。")
+        attempt = ledger.get("attempts", item["attempt"])
+        if attempt.get("check", {}).get("text"):
+            raise Conflict("本次交付已有复核意见，不能更换复核者。")
+        reviewer = selected_reviewer(ledger, body, item["agent"], model_name)
+        if reviewer == previous:
+            raise ValueError("请选择其他复核者或更新的定义版本。")
+        fields.update(reviewer=reviewer, reason="")
+        label = (f"更换复核者 {previous['name']} v{previous['version']} → "
+                 f"{reviewer['name']} v{reviewer['version']}")
     elif action == "reassign":
-        agent = selected_agent(ledger, body)
+        agent = selected_agent(ledger, body, model_name)
         if item.get("reviewer") and agent["id"] == item["reviewer"]["id"]:
             raise Conflict("执行者和复核者必须使用不同定义。")
         if agent["role"] != item["agent"]["role"]:
@@ -202,8 +220,8 @@ def act(ledger, item_id, action, body, model_name, messages):
         return consult(ledger, item, body, model_name, messages)
     if action in {"accept", "return"}:
         return decide(ledger, item, action, body)
-    if action in {"reassign", "pause", "resume", "cancel"}:
-        return adjust(ledger, item, action, body)
+    if action in {"reassign", "replace-reviewer", "pause", "resume", "cancel"}:
+        return adjust(ledger, item, action, body, model_name)
     raise KeyError("未知委派操作。")
 
 

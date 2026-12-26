@@ -280,6 +280,59 @@ def test_reviewer_snapshot_is_required_before_human_acceptance(workspace):
     assert accepted["status"] == "accepted"
 
 
+def test_unconfigured_model_cannot_take_a_new_assignment_or_review(workspace):
+    project, agents = setup_project(workspace)
+    executor, reviewer = [workspace.change("local", "agents", {
+        "name": role, "role": role, "description": "测试", "engine": "model",
+    }) for role in ("coordinator", "reviewer")]
+    with pytest.raises(ValueError):
+        assign(workspace, project, executor)
+    with pytest.raises(ValueError):
+        workspace.change("local", f"projects/{project}/assignments", {
+            "title": "复核", "acceptance": "核对", "agent": agents["coordinator"]["id"],
+            "agentVersion": 1, "reviewer": reviewer["id"], "reviewerVersion": 1,
+        })
+
+
+def test_replace_unavailable_reviewer_keeps_delivery_and_required_check(tmp_path):
+    from server import AgentRunGate
+
+    store = Store(tmp_path / "review.db")
+    lab = ResearchWorkspace(store, model=lambda _: "unused", model_name="demo",
+                            gate=AgentRunGate(), spawn=lambda *_: True, shutdown=lambda: False)
+    project, agents = setup_project(lab)
+    reviewer = lab.change("local", "agents", {"name": "复核备选", "role": "reviewer",
+                                              "description": "核对", "engine": "model"})
+    job = lab.change("local", f"projects/{project}/assignments", {
+        "title": "交付", "acceptance": "列出阻塞", "agent": agents["coordinator"]["id"],
+        "agentVersion": 1, "reviewer": reviewer["id"], "reviewerVersion": 1,
+    })
+    result = act(lab, job, "run")
+    checking = act(lab, result, "consult", allowModel=True)
+    recovered = ResearchWorkspace(store)
+    pending = detail(recovered, job)
+    assert pending["status"] == "review"
+
+    def replace(item, candidate):
+        return act(recovered, item, "replace-reviewer", reviewer=candidate["id"], reviewerVersion=1)
+
+    for invalid in (agents["coordinator"], agents["writer"], reviewer):
+        with pytest.raises(ValueError):
+            replace(pending, invalid)
+    changed = replace(pending, agents["reviewer"])
+    assert changed["attempt"] == result["attempt"] and changed["status"] == "review"
+    with pytest.raises(ValueError):
+        act(recovered, changed, "accept", reason="不得跳过新复核")
+    lab.runner.publish("local", checking, "过时的意见", "")
+    checked = act(recovered, changed, "consult")
+    with pytest.raises(ValueError):
+        replace(checked, agents["reviewer"])
+    act(recovered, checked, "accept", reason="已核对")
+    attempts = recovered.view("local")["attempts"]
+    assert len(attempts) == 1 and attempts[0]["check"]["reviewer"] == agents["reviewer"]
+    assert recovered.revision("local", f"assignments/{job['id']}@1")["reviewer"] == reviewer
+
+
 def test_parallel_comparisons_can_be_analyzed_and_invalidated_separately(workspace):
     project, agents = setup_project(workspace)
     pair = confirm(workspace, register(workspace, project))

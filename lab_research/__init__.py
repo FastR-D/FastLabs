@@ -102,7 +102,7 @@ class ResearchWorkspace:
                                        {experiments.grouping(row)})
                 return row
             if len(parts) == 3 and parts[0] == "projects" and parts[2] == "assignments":
-                return assignments.create(ledger, parts[1], body)
+                return assignments.create(ledger, parts[1], body, self.model_name)
             if len(parts) == 3 and parts[0] == "assignments":
                 return assignments.act(ledger, parts[1], parts[2], body, self.model_name, messages)
             if parts[0] == "projects" and len(parts) <= 2:
