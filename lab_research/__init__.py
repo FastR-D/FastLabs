@@ -79,8 +79,12 @@ class ResearchWorkspace:
                 assignments.invalidate(ledger, row["project"], {"literature"})
                 return row
             if len(parts) >= 2 and parts[0] == "sources":
+                previous = ledger.get("sources", parts[1])
                 row = sources.edit(ledger, parts, body)
-                assignments.invalidate(ledger, row["project"], {"literature", "writer"})
+                roles = {"literature"}
+                if previous["confirmed"] or row["confirmed"]:
+                    roles.add("writer")
+                assignments.invalidate(ledger, row["project"], roles)
                 return row
             if len(parts) == 3 and parts[0] == "projects" and parts[2] == "import":
                 ledger.get("projects", parts[1])

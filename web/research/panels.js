@@ -63,7 +63,10 @@ function nextMove(data, project) {
   const item = pending(data, project.id)[0];
   if (item) return [item.label, "我", item.status];
   const running = jobs.find(row => row.status === "running");
-  if (running) return [running.title, running.agent.name, running.status];
+  if (running) {
+    const checking = byId(data.attempts, running.attempt)?.status === "checking";
+    return [running.title, checking ? running.reviewer.name : running.agent.name, checking ? "checking" : "running"];
+  }
   const active = trials.find(row => ["running", "queued"].includes(row.status));
   if (active) return [`跟踪 ${active.group}`, data.reporters[active.id] ? "回传程序" : "我", active.status];
   const ready = jobs.find(row => row.status === "ready");
@@ -86,7 +89,7 @@ function overviewTable(data, filter) {
     const change = progress?.progress || (trials.length ? `${trials.filter(row => row.confirmed).length} / ${trials.length} 组已核对` : last?.message);
     return `<a href="${projectUrl(p.id)}" class="grid-row project-row hue-${index % 4}">
       <b>${icon("folder", 19)}<span>${esc(p.title)}</span></b><span>${esc(change || p.question)}
-      <small>${when(last?.updated || p.updated)}</small></span><span>${esc(next)}</span>
+      <small>${when(progress?.observed || progress?.updated || last?.updated || p.updated)}</small></span><span>${esc(next)}</span>
       <span>${esc(who)}</span>${badge(status)}</a>`;
   }).join("");
 }

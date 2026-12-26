@@ -466,3 +466,25 @@ def test_research_model_config_is_read_once_without_passing_keys_to_workers(tmp_
         assert "FASTLAB_RESEARCH_MODEL_KEY" not in os.environ
     finally:
         app.shutdown()
+
+
+
+def test_editing_an_unverified_candidate_does_not_retract_an_unrelated_draft(workspace):
+    project, agents = setup_project(workspace)
+    confirm(workspace, register(workspace, project))
+    analysis = assign(workspace, project, agents["analysis"])
+    act(workspace, act(workspace, analysis, "run"), "accept", reason="verified")
+    writer = assign(workspace, project, agents["writer"], [analysis["id"]])
+    draft = act(workspace, act(workspace, writer, "run"), "accept", reason="verified")
+    fields = {"title": "New study", "link": "https://example.org/paper",
+              "locator": "Table 1", "finding": "Not yet checked"}
+    source = workspace.change("local", f"projects/{project}/sources", fields)
+    path = f"sources/{source['id']}"
+    workspace.change("local", path, {**fields, "finding": "Review later", "version": 1})
+    assert detail(workspace, draft)["status"] == "accepted"
+    workspace.change("local", path + "/confirm", {"version": 2})
+    assert detail(workspace, draft)["status"] == "ready"
+    renewed = act(workspace, detail(workspace, draft), "run")
+    assert "Review later" in workspace.view("local")["attempts"][0]["text"]
+    workspace.change("local", path, {**fields, "version": 3})
+    assert detail(workspace, renewed)["status"] == "ready"
