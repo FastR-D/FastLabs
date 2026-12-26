@@ -1,0 +1,256 @@
+"""Public research workspace behaviors, with the same SQLite store as FastLab."""
+
+import pytest
+
+from server import Store
+from lab_research import ResearchWorkspace
+
+
+@pytest.fixture
+def workspace(tmp_path):
+    return ResearchWorkspace(Store(tmp_path / "fastlab.db"))
+
+
+def test_project_can_exist_without_a_repository_and_is_private(workspace):
+    created = workspace.change("user-a", "projects", {
+        "title": "检索增强", "question": "检索能否改善长文问答？",
+    })
+    view = workspace.view("user-a")
+    assert [project["id"] for project in view["projects"]] == [created["id"]]
+    assert view["projects"][0]["question"] == "检索能否改善长文问答？"
+    assert view["events"][0]["project"] == created["id"]
+    assert workspace.view("user-b")["projects"] == []
+    with pytest.raises(KeyError):
+        workspace.change("user-b", f"projects/{created['id']}", {
+            "version": 1, "title": "其他人", "question": "无权修改",
+        })
+
+
+def test_agent_versions_are_private_with_fixed_role_capabilities(workspace):
+    view = workspace.view("local")
+    assert {agent["role"] for agent in view["agents"]} == {
+        "coordinator", "literature", "experiment", "analysis", "writer", "reviewer",
+    }
+    body = {"name": "阅读助手", "role": "literature", "description": "核对出处",
+            "instructions": "注明原文位置", "engine": "builtin", "skills": "列出局限"}
+    with pytest.raises(ValueError):
+        workspace.change("local", "agents", {**body, "permissions": ["shell"]})
+    agent = workspace.change("local", "agents", body)
+    path = f"agents/{agent['id']}"
+    edit = {**body, "name": "阅读与引用", "version": 1}
+    assert workspace.change("local", path, edit)["version"] == 2
+    with pytest.raises(ValueError):
+        workspace.change("local", path, edit)
+    with pytest.raises(KeyError):
+        workspace.change("other", path + "/archive", {"version": 2})
+    assert workspace.change("local", path + "/archive", {"version": 2})["archived"]
+    assert not workspace.change("local", path + "/restore", {"version": 3})["archived"]
+
+
+def setup_project(workspace, owner="local"):
+    project = workspace.change(owner, "projects", {"title": "RAG", "question": "能否提升 F1？"})
+    agents = {a["role"]: a for a in workspace.view(owner)["agents"]}
+    return project["id"], agents
+
+
+def assign(workspace, project, agent, depends=None, owner="local"):
+    return workspace.change(owner, f"projects/{project}/assignments", {
+        "agent": agent["id"], "agentVersion": agent["version"], "title": "检查材料",
+        "acceptance": "逐条列出依据", "depends": depends or [],
+    })
+
+
+def test_assignment_snapshot_and_dependencies_are_bound_to_the_project(workspace):
+    project, agents = setup_project(workspace)
+    first = assign(workspace, project, agents["coordinator"])
+    agent = agents["coordinator"]
+    workspace.change("local", f"agents/{agent['id']}/archive", {"version": 1})
+    with pytest.raises(ValueError):
+        assign(workspace, project, agent)
+    second = assign(workspace, project, agents["writer"], [first["id"]])
+    assert second["status"] == "waiting"
+    with pytest.raises(ValueError):
+        workspace.change("local", f"assignments/{second['id']}/run", {"version": 1})
+    other = workspace.change("local", "projects", {"title": "外部", "question": "是什么？"})
+    with pytest.raises(ValueError):
+        assign(workspace, other["id"], agents["writer"], [first["id"]])
+    saved = workspace.view("local")["assignments"][-1]
+    assert saved["agent"]["name"] == "课题助理" and saved["agent"]["version"] == 1
+    assert saved["status"] == "ready"
+
+
+def detail(workspace, item, owner="local"):
+    return next(row for row in workspace.view(owner)["assignments"] if row["id"] == item["id"])
+
+
+def act(workspace, item, action, **kwargs):
+    return workspace.change("local", f"assignments/{item['id']}/{action}",
+                            {"version": item["version"], **kwargs})
+
+
+def test_run_needs_explicit_review_before_unblocking_and_stale_clicks_fail(workspace):
+    project, agents = setup_project(workspace)
+    job = assign(workspace, project, agents["coordinator"])
+    writer = assign(workspace, project, agents["writer"], [job["id"]])
+    result = act(workspace, job, "run")
+    assert result["status"] == "review"
+    with pytest.raises(ValueError):
+        act(workspace, job, "run")
+    assert detail(workspace, writer)["status"] == "waiting"
+    with pytest.raises(ValueError):
+        act(workspace, result, "accept", reason="")
+    returned = act(workspace, result, "return", reason="分开列出证据和待办")
+    resubmitted = act(workspace, returned, "run")
+    with pytest.raises(ValueError):
+        act(workspace, result, "accept", reason="旧页面")
+    act(workspace, resubmitted, "accept", reason="已经核查")
+    attempts = workspace.view("local")["attempts"]
+    assert [a["decision"] for a in attempts] == ["accept", "return"]
+    assert "能否提升 F1？" in attempts[0]["text"]
+    assert detail(workspace, writer)["status"] == "ready"
+
+
+def test_reassign_requires_same_role_and_preserves_returned_attempt(workspace):
+    project, agents = setup_project(workspace)
+    task = assign(workspace, project, agents["coordinator"])
+    other = workspace.change("local", "agents", {"name": "助理 B", "role": "coordinator",
+        "description": "候补", "engine": "builtin"})
+    submitted = act(workspace, task, "run")
+    paused = act(workspace, submitted, "pause")
+    with pytest.raises(ValueError):
+        act(workspace, paused, "run")
+    resumed = act(workspace, paused, "resume")
+    assert resumed["status"] == "review"
+    with pytest.raises(ValueError):
+        act(workspace, resumed, "reassign", agent=agents["writer"]["id"], agentVersion=1)
+    after = act(workspace, resumed, "reassign", agent=other["id"], agentVersion=1)
+    assert after["status"] == "ready" and after["agent"]["name"] == "助理 B"
+    assert workspace.view("local")["attempts"][0]["status"] == "superseded"
+    cancelled = act(workspace, after, "cancel")
+    assert cancelled["status"] == "cancelled"
+    with pytest.raises(ValueError):
+        act(workspace, cancelled, "run")
+
+
+def register(workspace, project, group="S1", **extra):
+    return workspace.change("local", f"projects/{project}/experiments", {
+        "group": group, "protocol": "eval v1", "metric": "F1 (%)", "source": "vps/log",
+        "baseline": "71.4", "result": "72.2", "status": "finished", **extra,
+    })
+
+
+def confirm(workspace, row):
+    return workspace.change("local", f"experiments/{row['id']}/confirm", {"version": row["version"]})
+
+
+def test_comparison_keeps_the_denominator_and_never_substitutes_a_missing_cell(workspace):
+    project, agents = setup_project(workspace)
+    confirm(workspace, register(workspace, project))
+    confirm(workspace, register(workspace, project, "S2", baseline=71.9, result=72.5))
+    missing = register(workspace, project, "S3", baseline=71.6, result="")
+    with pytest.raises(ValueError):
+        confirm(workspace, missing)
+    with pytest.raises(ValueError):
+        register(workspace, project, "S3")
+    with pytest.raises(ValueError):
+        register(workspace, project, "S4", result="NaN")
+    comparison = workspace.view("local")["comparisons"][0]
+    assert (comparison["confirmed"], comparison["total"], comparison["mean"]) == (2, 3, None)
+    job = assign(workspace, project, agents["analysis"])
+    with pytest.raises(ValueError):
+        act(workspace, job, "run")
+    filled = workspace.change("local", f"experiments/{missing['id']}", {
+        "version": 1, "result": "70.7", "status": "finished", "source": "vps/rerun",
+    })
+    confirm(workspace, filled)
+    assert workspace.view("local")["comparisons"][0]["mean"] == "0.17"
+    submitted = act(workspace, job, "run")
+    assert submitted["status"] == "review"
+    assert "0.17" in workspace.view("local")["attempts"][0]["text"]
+
+
+def test_source_correction_reopens_analysis_and_blocks_its_writing_only(workspace):
+    project, agents = setup_project(workspace)
+    pair = confirm(workspace, register(workspace, project))
+    analysis = assign(workspace, project, agents["analysis"])
+    writer = assign(workspace, project, agents["writer"], [analysis["id"]])
+    for row in (analysis, writer):
+        act(workspace, act(workspace, detail(workspace, row), "run"), "accept", reason="核实")
+    unrelated = assign(workspace, project, agents["coordinator"])
+    workspace.change("local", f"experiments/{pair['id']}", {
+        "version": pair["version"], "status": "finished", "result": "0",
+    })
+    assert detail(workspace, analysis)["status"] == "ready"
+    assert detail(workspace, writer)["status"] == "waiting"
+    assert detail(workspace, unrelated)["version"] == unrelated["version"]
+    assert workspace.view("local")["attempts"][0]["status"] == "accepted"
+    assert not workspace.view("local")["experiments"][0]["confirmed"]
+
+
+def test_writer_uses_verified_sources_only_and_reviewer_cannot_approve(workspace):
+    project, agents = setup_project(workspace)
+    path = f"projects/{project}/sources"
+    body = {"title": "A study", "link": "https://example.org/paper", "locator": "p.6",
+            "finding": "Only studied long texts."}
+    with pytest.raises(ValueError):
+        workspace.change("local", path, {**body, "link": "javascript:alert(1)"})
+    source = workspace.change("local", path, body)
+    writer = assign(workspace, project, agents["writer"])
+    with pytest.raises(ValueError):
+        act(workspace, writer, "run")
+    workspace.change("local", f"sources/{source['id']}/confirm", {"version": 1})
+    workspace.change("local", path, {**body, "title": "Unverified", "finding": "Do not use."})
+    delivered = act(workspace, writer, "run")
+    text = workspace.view("local")["attempts"][0]["text"]
+    assert "p.6" in text and "Do not use." not in text
+    review = assign(workspace, project, agents["reviewer"], [writer["id"]])
+    assert review["status"] == "waiting"
+    act(workspace, delivered, "accept", reason="核对原文")
+    advice = act(workspace, detail(workspace, review), "run")
+    assert advice["status"] == "review"
+
+
+def test_reassigned_model_never_publishes_a_late_result(tmp_path):
+    from server import AgentRunGate
+
+    turns = []
+    sent = []
+
+    def model(messages):
+        sent.append(messages)
+        current = detail(lab, job)
+        act(lab, current, "reassign", agent=agents["coordinator"]["id"], agentVersion=1)
+        return "old message"
+
+    lab = ResearchWorkspace(Store(tmp_path / "test.db"), model=model, model_name="fake",
+                            spawn=lambda target, *args: turns.append((target, args)) or True,
+                            gate=AgentRunGate(), shutdown=lambda: False)
+    project, agents = setup_project(lab)
+    custom = lab.change("local", "agents", {"role": "coordinator", "name": "主控",
+        "engine": "model", "instructions": "逐项排序", "description": "提取阻塞", "skills": "选三项"})
+    job = assign(lab, project, custom)
+    with pytest.raises(ValueError):
+        act(lab, job, "run")
+    running = act(lab, job, "run", allowModel=True)
+    assert running["status"] == "running"
+    with pytest.raises(ValueError):
+        act(lab, job, "run", allowModel=True)
+    assert len(turns) == 1
+    fn, args = turns.pop()
+    fn(*args)
+    assert "逐项排序" in str(sent) and "选三项" in str(sent)
+    assert detail(lab, job)["status"] == "ready"
+    assert "old message" not in str(lab.view("local"))
+
+
+def test_csv_import_is_atomic_scoped_and_keeps_missing_cells(workspace):
+    project, _ = setup_project(workspace)
+    path = f"projects/{project}/import"
+    data = "protocol,metric,group,baseline,result,status,source\nv1,F1,S1,0,0,finished,file1\n"
+    with pytest.raises(ValueError):
+        workspace.change("local", path, {"csv": data + "v1,F1,S2,bad,,running,file2"})
+    assert not workspace.view("local")["experiments"]
+    result = workspace.change("local", path, {"csv": data + 'v1,F1,S2,1,,running,"file,2"'})
+    assert result["count"] == 2
+    comparison = workspace.view("local")["comparisons"][0]
+    assert comparison["total"] == 2 and comparison["confirmed"] == 0

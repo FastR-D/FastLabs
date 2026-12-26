@@ -39,6 +39,9 @@ from feishu_gateway import FeishuGateway
 from feishu_help import help_payload as feishu_help_payload
 from fastcas_pairing import FastCASPairing
 from web_accounts import WebAccounts
+from lab_research import Conflict, ResearchWorkspace
+from lab_research.reporters import observe
+from lab_research.runner import TextModel
 
 
 APP_ROOT = Path(__file__).resolve().parent
@@ -996,6 +999,11 @@ class FastLab:
             self.store.get_setting("agent.globalConcurrency", DEFAULT_GLOBAL_CONCURRENCY)
         )
         self.agent_gate = AgentRunGate(global_limit)
+        model = TextModel.configured()
+        self.research = ResearchWorkspace(
+            self.store, model=model, model_name=model.name if model else "",
+            spawn=self._spawn, gate=self.agent_gate, shutdown=lambda: self.shutting_down,
+        )
         self._rebuild_documents()
         self.feishu = FeishuGateway(self)
         self.feishu.start()
@@ -3706,6 +3714,13 @@ class FastLabHandler(BaseHTTPRequestHandler):
     app = None
     server_version = "FastLab/0.1"
 
+    def research_owner(self):
+        if not self.app.web_accounts.enabled:
+            return "local"
+        if not getattr(self, "account", None):
+            raise KeyError("请先登录。")
+        return "user:" + self.account["user_id"]
+
     def local_http_boundary(self, mutation=False):
         if self.app.web_accounts.enabled:
             return self.app.web_accounts.guard(self, mutation)
@@ -3751,6 +3766,8 @@ class FastLabHandler(BaseHTTPRequestHandler):
                 return self.json_response(200, result, cookie="fastlab_csrf=" + self.app.fastcas_pairing.csrf + "; HttpOnly; SameSite=Strict; Path=/api")
             if path == "/api/health":
                 return self.json_response(200, self.app.health_payload())
+            if path == "/api/research":
+                return self.json_response(200, self.app.research.view(self.research_owner()))
             if path == "/api/repositories":
                 return self.json_response(200, {"repositories": self.app.list_repositories()})
             if path == "/api/help/feishu":
@@ -3775,10 +3792,26 @@ class FastLabHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
+            if self.path == "/api/experiment-observations":
+                # This exact machine-only route never accepts a browser session.
+                if ("Origin" in self.headers or "Cookie" in self.headers
+                        or not 0 < int(self.headers.get("Content-Length", 0)) <= 8192):
+                    return self.json_response(403, {"error": "仅允许单次实验回传。"})
+                try:
+                    received = observe(self.app.store, self.headers.get("Authorization", ""),
+                                       self.read_json(), self.app.web_accounts.enabled)
+                except PermissionError:
+                    return self.json_response(403, {"error": "回传凭据不可用。"})
+                return self.json_response(200, received)
             if not self.local_http_boundary(mutation=True):
                 return
             path = unquote(urlparse(self.path).path)
             body = self.read_json()
+            if path.startswith("/api/research/"):
+                result = self.app.research.change(
+                    self.research_owner(), path.removeprefix("/api/research/"), body
+                )
+                return self.json_response(200, result)
             if path.startswith("/api/fastcas/"):
                 pairing = self.app.fastcas_pairing
                 if path == "/api/fastcas/pair":
@@ -3857,6 +3890,8 @@ class FastLabHandler(BaseHTTPRequestHandler):
                     result = self.app.message_subtask(subtask_id, body.get("message"))
                 return self.json_response(202, result)
             self.json_response(404, {"error": "接口不存在。"})
+        except Conflict as exc:
+            self.json_response(409, {"error": str(exc)})
         except RepositoryInitializationRequired as exc:
             self.json_response(409, {
                 "error": str(exc),
@@ -3982,7 +4017,7 @@ class FastLabHandler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         path = urlparse(self.path).path
-        if self.command == "GET" and (path == "/api/tasks" or path.startswith("/api/tasks/")):
+        if self.command == "GET" and (path in {"/api/tasks", "/api/research"} or path.startswith("/api/tasks/")):
             return
         sys.stderr.write("[%s] %s\n" % (self.log_date_time_string(), fmt % args))
 
