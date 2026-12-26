@@ -19,6 +19,12 @@ python server.py
 
 Windows、Planner 选择、环境文件和启动参数参考[安装与配置](docs/getting-started.md)。
 
+## 科研工作台
+
+从侧栏打开[科研工作台](http://127.0.0.1:8787/research.html)，按研究问题建立课题。可以直接登记实验、收集文献、分配工作、复核成果并导出日报或周报。使用本地规则时无需模型服务，也无需登记仓库。只有执行代码任务才需要相应的 CLI。
+
+详见[课题面板、Agent 分工与实验回传](docs/research-workspace.md)。
+
 ## 基本流程
 
 1. 选择仓库，填写任务目标。
@@ -43,12 +49,12 @@ Planner 只负责规划；并发、进程、Worktree、取消、重试、合并�
 
 ## 项目边界
 
-FastLab 是单用户、单机运行的轻量调度服务，不是 Codex App 或完整 Orca Runtime。它不提供远程 Worker、消息队列、动态 Agent 创建、外部 Skill 管理、tmux 或公网网站；网页只监听 `127.0.0.1`，手机通过飞书控制。
+FastLab 默认监听 `127.0.0.1`。本机模式提供一份个人工作区，启用托管账号时科研记录按账号隔离。代码任务使用原有的本机 Planner、Worker 和 Verifier。科研 Agent 可定义职责和指令，只能提交文本成果。实验回传工具仅向工作台发送指定组的观测，不负责远程调度。
 
 ## 测试
 
 ```bash
-python -m unittest discover -s tests -v
+python -m pytest tests -q
 ```
 
 运行数据和本机凭证保存在 `.fastlab/`，不要提交。
