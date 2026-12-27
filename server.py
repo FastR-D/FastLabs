@@ -3773,11 +3773,16 @@ class FastLabHandler(BaseHTTPRequestHandler):
                 return False
         return True
 
+    @property
+    def request_path(self):
+        """Use the same once-decoded path for authorization and dispatch."""
+        return unquote(urlparse(self.path).path)
+
     def do_GET(self):
         try:
             if not self.local_http_boundary():
                 return
-            path = unquote(urlparse(self.path).path)
+            path = self.request_path
             if path == "/api/auth/info":
                 return self.json_response(200, {"enabled": False, "registration": False})
             if path == "/api/fastcas/status":
@@ -3815,7 +3820,7 @@ class FastLabHandler(BaseHTTPRequestHandler):
         try:
             if not self.local_http_boundary(mutation=True):
                 return
-            path = unquote(urlparse(self.path).path)
+            path = self.request_path
             body = self.read_json()
             if path.startswith("/api/fastcas/"):
                 pairing = self.app.fastcas_pairing
@@ -3914,7 +3919,7 @@ class FastLabHandler(BaseHTTPRequestHandler):
         try:
             if not self.local_http_boundary(mutation=True):
                 return
-            path = unquote(urlparse(self.path).path)
+            path = self.request_path
             body = self.read_json()
             if path == "/api/settings/executors":
                 return self.json_response(200, self.app.update_executor_settings(body))
@@ -3957,7 +3962,7 @@ class FastLabHandler(BaseHTTPRequestHandler):
         try:
             if not self.local_http_boundary(mutation=True):
                 return
-            path = unquote(urlparse(self.path).path)
+            path = self.request_path
             match = re.fullmatch(r"/api/tasks/([a-f0-9]+)/events", path)
             if match:
                 return self.json_response(200, self.app.clear_task_logs(match.group(1)))
@@ -3986,9 +3991,9 @@ class FastLabHandler(BaseHTTPRequestHandler):
 
     def json_response(self, status, payload, cookie=None):
         if (self.app.web_accounts.enabled and getattr(self, 'account', None) and self.command == 'POST'
-                and urlparse(self.path).path.startswith('/api/tasks') and 200 <= status < 300):
+                and self.request_path.startswith('/api/tasks') and 200 <= status < 300):
             self.app.web_accounts.own_task(self.account, payload)
-            if urlparse(self.path).path == '/api/tasks':
+            if self.request_path == '/api/tasks':
                 self.app.web_accounts.record_activity(self.account, 'tasks_created', resource_id=str(payload.get('id', '')))
         encoded = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
         self.send_response(status)

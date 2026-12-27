@@ -107,6 +107,19 @@ def test_hosted_http_admin_and_task_isolation(tmp_path, monkeypatch):
             member = response.json()
             with accounts.write() as db:
                 db.execute('INSERT INTO web_task_owners VALUES(?,?)', ('a'*32,member['id']))
+            for task_id in ('a'*32, 'b'*32):
+                store.replace_subtasks(task_id, [
+                    dict(key='S1', title='Step', instructions='Review', weight=1, dependencies=[])
+                ])
+
+            def record_action(subtask_id, *args):
+                return {'id': subtask_id}
+
+            app.update_subtask_plan = app.retry_subtask = record_action
+            app.revise_subtask = app.message_subtask = record_action
+            owned = '/api/subtasks/' + 'a'*32 + '%3AS1'
+            unassigned = '/api/subtasks/' + 'b'*32 + '%3AS1'
+            assert client.put(unassigned, json={}).json() == {'id': 'b'*32 + ':S1'}
             with httpx.Client(base_url=accounts.origin, trust_env=False) as other:
                 pre = other.get('/api/auth/session-init').json()['csrf']
                 other.headers.update({'Origin':accounts.origin,'X-CSRF-Token':pre})
@@ -115,6 +128,12 @@ def test_hosted_http_admin_and_task_isolation(tmp_path, monkeypatch):
                 assert other.get('/api/admin/users').status_code == 403
                 assert other.get('/api/tasks').json() == {'tasks':[{'id':'a'*32}]}
                 assert other.get('/api/tasks/'+'b'*32).status_code == 403
+                for method, suffix in [('PUT', ''), ('POST', '/retry'), ('POST', '/message'), ('POST', '/revise')]:
+                    result = other.request(method, owned + suffix, json={})
+                    assert result.status_code == (200 if method == 'PUT' else 202)
+                    assert result.json() == {'id': 'a'*32 + ':S1'}
+                    assert other.request(method, unassigned + suffix, json={}).status_code == 403
+                assert other.put(owned.replace('%3A', '%253A'), json={}).status_code == 404
                 assert other.post('/api/repositories', json={}).status_code == 403
                 assert client.put('/api/admin/users/'+member['id'], json={**data,'status':'disabled'}).status_code == 200
                 assert other.get('/api/tasks').status_code == 401

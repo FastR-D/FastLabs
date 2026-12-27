@@ -360,7 +360,7 @@ class WebAccounts:
         return False
 
     def handle(self, handler, mutation):
-        path = urlparse(handler.path).path
+        path = handler.request_path
         host = handler.headers.get('Host', '')
         if host not in {urlparse(self.origin).netloc, f'127.0.0.1:{handler.server.server_port}', f'localhost:{handler.server.server_port}'}:
             raise AccountError(403, '请求地址无效')
