@@ -4,7 +4,7 @@ FastLab 是运行在个人电脑上的本地 Agent 任务台。用户从网页�
 
 ## 快速启动
 
-需要 Python 3.10+、Git，以及已安装并登录的 Codex CLI 或 Claude CLI。
+需要 Python 3.10+ 和 Git。执行代码任务还需安装并登录 Codex CLI 或 Claude CLI。只用科研工作台的本地规则时，无需配置 CLI 或模型服务。
 
 ```bash
 python3 -m venv .venv

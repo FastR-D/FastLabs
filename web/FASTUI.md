@@ -6,7 +6,7 @@
 
 - 两个入口依次加载 `tokens.css`、`controls.css`，在正文前运行 `color-mode.js`。共享 `fastlabs-theme` 设置，默认跟随系统。业务样式负责页面布局、信息层级和窄屏换行，颜色、间距、字体与圆角引用共享变量。保留 FastUI 自身的焦点、触控和减少动画规则。
 - 按钮、表单、分段选择、列表行、状态标记、进度、表格、空状态及反馈直接使用 `fastui-*` 类。选择器保留原生 `select` 与表单值，渲染后用 `enhanceSelect` 增强，替换节点前调用 `disposeSelect`。为下拉框显式设置可访问名称，避免弹层把所有候选项读成标题。
-- 科研页签保留可分享的 URL。用 `tabNavigationIndex` 处理左右键、Home 和 End，同步选中态、焦点和对应面板。对话框用 `syncDialog` 控制原生 `dialog`。按 Esc 先关闭展开的选项，再按一次退出对话框。
+- 科研页签保留可分享的 URL。用 `tabNavigationIndex` 处理左右键、Home 和 End，同步选中态、焦点和对应面板。科研表单用 `syncDialog` 控制原生 `dialog`。账号与代码任务的确认窗直接调用原生 `showModal()`，共用 `fastui-dialog` 样式。按 Esc 先关闭展开的选项，再按一次退出对话框。
 
 ## 校验和升级
 
