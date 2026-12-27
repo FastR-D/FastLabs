@@ -73,10 +73,19 @@ class PairingTests(unittest.TestCase):
             self.assertEqual(link["subject"], "subject-a")
             self.assertEqual(link["installation_id"], self.pairing.installation_id)
             self.assertEqual(link["center_record_id"], "record-a")
-            self.assertNotIn("secret-only-on-disk", json.dumps(self.pairing.status()))
-            self.assertEqual(self.pairing.credential_path.stat().st_mode & 0o777, 0o600)
+            path = self.pairing.credential_path
+            self.assertTrue(path.is_file())
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {
+                "id": "record-a", "management_secret": "secret-only-on-disk",
+            })
+            visible = json.dumps([link, self.pairing.status(), self.store.get_setting("fastcas.link")])
+            self.assertNotIn("secret-only-on-disk", visible)
+            self.assertNotIn("discard", visible)
+            if os.name == "posix":
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             self.assertEqual(FastCASPairing(self.store, self.env).installation_id, link["installation_id"])
             self.assertTrue(self.pairing.unlink()["ok"])
+            self.assertEqual(FakeSDK.records[link["installation_id"]]["revoked_at"], "now")
             self.assertIsNone(self.store.get_setting("fastcas.link"))
             self.assertFalse(self.pairing.credential_path.exists())
 

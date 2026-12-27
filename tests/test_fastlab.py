@@ -12,6 +12,8 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen, build_opener, HTTPCookieProcessor
 from http.cookiejar import CookieJar
 
+import pytest
+
 from agent_adapter import (
     ClaudeCLIAdapter, ClaudePlanner, CodexCLIAdapter, CodexPlanner,
     PlannerError, parse_json_object, validate_json_schema,
@@ -990,11 +992,10 @@ class PlannerBackendTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="fastlab-missing-cli-") as folder:
             root = Path(folder)
             repo = initialize_repo(root / "repo")
-            with patch.dict(os.environ, {
-                "FASTLAB_PLANNER_BACKEND": "codex",
-                "FASTLAB_CODEX_BIN": str(root / "missing-codex"),
-                "FASTLAB_CLAUDE_BIN": str(root / "missing-claude"),
-            }, clear=False):
+            with pytest.MonkeyPatch.context() as env:
+                env.setenv("FASTLAB_PLANNER_BACKEND", "codex")
+                env.setenv("FASTLAB_CODEX_BIN", str(root / "missing-codex"))
+                env.setenv("FASTLAB_CLAUDE_BIN", str(root / "missing-claude"))
                 app = FastLab(repo, root / "data")
                 try:
                     self.assertTrue(app.health_payload()["ok"])
@@ -1007,7 +1008,9 @@ class PlannerBackendTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="fastlab-invalid-planner-") as folder:
             root = Path(folder)
             repo = initialize_repo(root / "repo")
-            with patch.dict(os.environ, {"FASTLAB_PLANNER_BACKEND": "not-a-backend"}, clear=False):
+            # Restoring all of os.environ can drop empty Git config values on Windows.
+            with pytest.MonkeyPatch.context() as env:
+                env.setenv("FASTLAB_PLANNER_BACKEND", "not-a-backend")
                 with self.assertRaisesRegex(ValueError, "codex 或 claude"):
                     FastLab(repo, root / "data", codex_bin=FAKE_CODEX)
 
@@ -1144,10 +1147,23 @@ class ValidationTests(unittest.TestCase):
             init = next(item for item in payloads if item.get("type") == "system")
             self.assertEqual(init["permissionMode"], "auto")
             self.assertFalse(init["dangerousBypass"])
-            self.assertTrue(init["settings"]["sandbox"]["enabled"])
-            self.assertFalse(
-                init["settings"]["sandbox"]["allowUnsandboxedCommands"]
+            sandbox = {"enabled": True, "allowUnsandboxedCommands": False}
+            if os.name == "nt":
+                self.assertIsNone(init["settings"])
+            else:
+                self.assertEqual(init["settings"]["sandbox"], sandbox)
+
+            explicit = ClaudeCLIAdapter(str(FAKE_CLAUDE), sandbox_bash=True)
+            sandbox_events = []
+            code, _, _ = explicit.run(
+                "claude-sandbox", folder, "子任务 ID：S9\n允许写入范围：整个仓库",
+                "workspace_write",
+                on_event=lambda kind, message, payload: sandbox_events.append(payload),
             )
+            self.assertEqual(code, 0)
+            configured = next(item for item in sandbox_events if item.get("type") == "system")
+            self.assertFalse(configured["dangerousBypass"])
+            self.assertEqual(configured["settings"]["sandbox"], sandbox)
             code, resumed, _ = adapter.run(
                 "claude-resume", folder, "子任务 ID：S8\n允许写入范围：整个仓库",
                 "workspace_write", resume_session=session,
