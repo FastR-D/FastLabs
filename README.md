@@ -39,7 +39,7 @@ Planner 只负责规划；并发、进程、Worktree、取消、重试、合并�
 - Claude 命令被拦截和精确权限配置参考[Claude 执行权限](docs/claude-permissions.md)。
 - 飞书应用、权限、长连接、白名单和机器人命令参考[飞书机器人配置指南](docs/feishu-bot.md)。
 - 常见错误和处理方法参考[常见问题](docs/troubleshooting.md)。
-- 当前完成情况和后续目标参考[实施计划](plan.md)。
+- 托管登录、用户权限和管理员初始化参考[托管账号](docs/accounts.md)。
 
 ## 项目边界
 
@@ -47,14 +47,16 @@ FastLab 是单用户、单机运行的轻量调度服务，不是 Codex App 或�
 
 ## 测试
 
+安装项目依赖后，运行完整测试还需要 `python -m pip install -r requirements-fastcas.txt pytest`。
+
 ```bash
-python -m unittest discover -s tests -v
+python -m pytest tests -q
 ```
 
 运行数据和本机凭证保存在 `.fastlab/`，不要提交。
 
 ## 可选 FastCAS 身份关联
 
-在 FastCAS 注册公开的 `device_code` 客户端，允许 `openid profile` scope；在 `.fastlab/fastlab.env` 填入 `FASTLAB_FASTCAS_ISSUER`、`FASTLAB_FASTCAS_CLIENT_ID`，安装可选 Python SDK `pip install -r requirements-fastcas.txt`（固定 SDK 0.1.2，Python ≥3.10）。本机 HTTP 开发服务使用环回 FastCAS 时，还需 `FASTLAB_FASTCAS_ALLOW_LOOPBACK_HTTP=true`。打开“设置 → FastCAS 关联”，核对浏览器和本机显示的设备代码，完成 FastCAS 授权后在本机再次确认身份。
+在 FastCAS 注册公开的 `device_code` 客户端，允许 `openid profile` scope。在 `.fastlab/fastlab.env` 填入 `FASTLAB_FASTCAS_ISSUER`、`FASTLAB_FASTCAS_CLIENT_ID`，执行 `pip install -r requirements-fastcas.txt` 安装[固定版本的可选 Python SDK](requirements-fastcas.txt)。本机 HTTP 开发服务使用环回 FastCAS 时，还需 `FASTLAB_FASTCAS_ALLOW_LOOPBACK_HTTP=true`。打开“设置 → FastCAS 关联”，核对浏览器和本机显示的设备代码，完成 FastCAS 授权后在本机再次确认身份。
 
-安装 ID 持久保存在本机数据库，关联记录是 FastCAS issuer、subject 和最近验证时间；设备令牌不存入任务或执行器，关联本身不能启动任务、访问仓库或绕过飞书白名单。解除关联只移除此身份映射，不删任务和 Worktree。FastCAS 未配置或离线时，本机任务仍可使用。当前关联记录仅保存在本机；中心侧安装清单和跨项目授权尚待实现。
+确认关联后，FastLab 在 FastCAS 注册安装记录并同步状态。本机数据库保存安装 ID、关联身份和最近验证时间，管理凭据单独保存在数据目录的 `fastcas-installation.json`。设备令牌不会写入任务或执行器。关联本身不能启动任务、访问仓库或绕过飞书白名单。解除关联会请求撤销中心记录，保留任务和 Worktree。FastCAS 未配置或离线时，本机任务仍可使用。
