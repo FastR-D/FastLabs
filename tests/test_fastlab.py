@@ -671,7 +671,8 @@ class FastLabIntegrationTests(unittest.TestCase):
     def test_independent_subtasks_really_overlap_in_separate_worktrees(self):
         task = self.prepare_task(concurrency=2)
         self.adapter.calls.clear()
-        os.environ["FASTLAB_FAKE_DELAY"] = "0.28"
+        # Wait for both workers even when creating the second worktree takes longer.
+        self.adapter.worker_barrier = threading.Barrier(2)
         self.app.start_task(task["id"])
         self.wait_for_status(task["id"], "completed")
         calls = {call["key"].rsplit(":", 1)[-1]: call for call in self.adapter.calls
@@ -696,7 +697,7 @@ class FastLabIntegrationTests(unittest.TestCase):
         )
         trace = self.root / "process-trace.jsonl"
         os.environ["FASTLAB_FAKE_TRACE"] = str(trace)
-        os.environ["FASTLAB_FAKE_DELAY"] = "0.35"
+        # Both CLI workers signal their start beside the trace before either exits.
         task = self.prepare_task(concurrency=2)
         self.app.start_task(task["id"])
         self.wait_for_status(task["id"], "completed")
@@ -717,7 +718,7 @@ class FastLabIntegrationTests(unittest.TestCase):
         first = self.prepare_task("First", 4)
         second = self.prepare_task("Second", 4)
         self.adapter.max_active = 0
-        os.environ["FASTLAB_FAKE_DELAY"] = "0.18"
+        self.adapter.worker_barrier = threading.Barrier(2)
         self.app.start_task(first["id"])
         self.app.start_task(second["id"])
         first = self.wait_for_status(first["id"], {"completed", "needs_attention"})
@@ -748,12 +749,9 @@ class FastLabIntegrationTests(unittest.TestCase):
         git(self.repo, "branch", "user-keep")
         task = self.prepare_task()
         os.environ["FASTLAB_FAKE_DELAY"] = "2"
+        self.adapter.worker_barrier = threading.Barrier(3)
         self.app.start_task(task["id"])
-        deadline = time.time() + 5
-        while time.time() < deadline:
-            if any(item["status"] == "running" for item in self.app.task_payload(task["id"])["subtasks"]):
-                break
-            time.sleep(0.05)
+        self.adapter.worker_barrier.wait(timeout=8)
         self.app.cancel_task(task["id"])
         cancelled = self.wait_for_status(task["id"], "cancelled")
         self.assertTrue(all(item["status"] in {"cancelled", "succeeded"}
