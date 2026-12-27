@@ -110,11 +110,9 @@ function assign(ctx, project) {
     area("验收要求", "acceptance", "", "要交什么，如何确认完整？", false, 600) +
     area("补充说明（可选）", "brief", "", "限定任务范围或说明已知问题", true, 2000) +
     checkList("前置成果（可多选）", "depends", parents),
-    async (body, fields) => {
-      await save(`projects/${project}/assignments`, {...body, agentVersion: byId(agents, body.agent).version,
-        reviewerVersion: byId(reviewers, body.reviewer)?.version, depends: fields.getAll("depends")});
-      location.hash = projectUrl(project, "work");
-    }, "确认委派");
+    (body, fields) => save(`projects/${project}/assignments`, {...body, agentVersion: byId(agents, body.agent).version,
+      reviewerVersion: byId(reviewers, body.reviewer)?.version, depends: fields.getAll("depends")},
+    () => { location.hash = projectUrl(project, "work"); }), "确认委派");
   const chooser = form.elements.namedItem("agent");
   chooser.onchange = () => {
     const a = byId(agents, chooser.value);
@@ -187,7 +185,7 @@ const captions = {pause: "暂停", resume: "恢复", cancel: "取消委派", acc
   reassign: "改派", archive: "归档", restore: "恢复"};
 
 export function delegation(ctx, cmd, id) {
-  const {data, dialog, save, run} = ctx;
+  const {data, dialog, save} = ctx;
   const a = byId(data.agents, id);
   if (cmd === "new-agent") return agentForm(ctx);
   if (cmd === "agent-edit" || cmd === "agent-copy") return agentForm(ctx, a, cmd === "agent-copy");
@@ -214,11 +212,12 @@ export function delegation(ctx, cmd, id) {
   const update = fields => save(path, {version: job.version, ...fields});
   if (cmd === "run" || cmd === "consult") {
     const actor = cmd === "consult" ? job.reviewer : job.agent;
-    if (actor.engine === "builtin") return run(id, update({}));
+    const dispatch = allowModel => save(path, {version: job.version, allowModel}, () => ctx.showJob(id));
+    if (actor.engine === "builtin") return dispatch(false);
     if (!data.model) throw new Error("服务端尚未启用文本模型。可改派至同一职责的本地规则版本。");
     return dialog("确认发送给文本模型", `<p>模型 · ${esc(data.model)}</p>${permission(actor.role)}
       <p>将发送研究问题、上述材料、任务说明、复核意见与角色指令。只授权一次请求，已发出的请求无法收回。</p>`,
-      () => run(id, update({allowModel: true})), "发送并派发一次");
+      () => dispatch(true), "发送并派发一次");
   }
   if (cmd === "replace-reviewer") {
     const options = candidates(data).filter(a => a.role === "reviewer" && a.id !== job.agent.id &&

@@ -76,10 +76,8 @@ export function sourceAction(ctx, cmd, id, candidate) {
     input("原文位置", "locator", row?.locator, "页码、图表或章节", true, 200) +
     area("发现与局限", "finding", row?.finding, "描述对当前问题的支持、反证或适用范围", true, 2000) +
     (row ? '<p class="hint">保存后需要重新核对本文及受影响的交付物。</p>' : ""),
-    async body => {
-      await ctx.save(row ? "sources/" + id : `projects/${id}/sources`, {...body, version: row?.version});
-      location.hash = projectUrl(row?.project || id, "evidence");
-    }, "保存文献");
+    body => ctx.save(row ? "sources/" + id : `projects/${id}/sources`, {...body, version: row?.version},
+      () => { location.hash = projectUrl(row?.project || id, "evidence"); }), "保存文献");
 }
 
 // Markdown is a plain-text export. Escape untrusted markup, including in model replies.

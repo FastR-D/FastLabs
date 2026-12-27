@@ -8,6 +8,7 @@ import {evidence, report, sourceAction} from "./records.js";
 const main = document.getElementById("main-content");
 const editor = document.getElementById("editor");
 let data, previous = "", csrf = "", refreshing, filter = "all";
+let editorData;
 let archived = false, byRole = false;
 let days = 7;
 
@@ -78,13 +79,18 @@ async function refresh(force = false) {
   return refreshing;
 }
 
-async function save(path, body) {
+// A write may finish after Escape, navigation, or another dialog replacing this form.
+const currentForm = () => editor.open ? editor.querySelector("form") : null;
+
+async function save(path, body, onSaved) {
+  const form = currentForm();
   const result = await request("/" + path, body);
   await refresh(true);
-  return result;
+  if (form && form === currentForm()) return onSaved?.(result);
 }
 
 function clearEditor() {
+  editorData = null;
   editor.querySelectorAll(".fastui-select").forEach(disposeSelect);
   editor.replaceChildren();
 }
@@ -93,8 +99,10 @@ editor.addEventListener("close", () => {
   if (!editor.open) clearEditor();
 });
 
-function dialog(title, html, submit, label = "保存", {footer = "", danger = false} = {}) {
+function dialog(snapshot, title, html, submit, label = "保存", {footer = "", danger = false} = {}) {
   clearEditor();
+  // Keep every step of a decision on the snapshot that the user actually saw.
+  editorData = snapshot;
   editor.innerHTML = `<header><h2 class="fastui-heading" id="dialog-title">${esc(title)}</h2>
       <button class="fastui-button fastui-button--icon" type="button" aria-label="关闭" data-cmd="close">${icon("close")}</button></header>
     <form id="editor-body" class="fastui-modal-body form-stack">${html}<p role="alert" class="fastui-alert fastui-tone-danger error"></p></form>
@@ -129,22 +137,22 @@ function dialog(title, html, submit, label = "保存", {footer = "", danger = fa
 }
 
 function projectForm(p) {
-  dialog(p ? "编辑课题" : "新建课题",
+  dialog(data, p ? "编辑课题" : "新建课题",
     input("课题名称", "title", p?.title, "例如　长文问答", false, 80) +
     area("研究问题", "question", p?.question, "这轮实验想回答什么问题？") +
     (p ? '<p class="hint">更改研究问题会让依赖原问题的成果重新进入复核流程。</p>' : "") +
     checkList("关联代码任务（可选）", "taskIds", data.codeTasks, p?.taskIds),
-    async (body, form) => {
-      const result = await save(p ? `projects/${p.id}` : "projects", {
-        ...body, taskIds: form.getAll("taskIds"), version: p?.version,
-      });
-      location.hash = projectUrl(result.id);
-    }, p ? "保存" : "创建课题");
+    (body, form) => save(p ? `projects/${p.id}` : "projects", {
+      ...body, taskIds: form.getAll("taskIds"), version: p?.version,
+    }, result => { location.hash = projectUrl(result.id); }), p ? "保存" : "创建课题");
 }
 
-async function action(cmd, id) {
+async function action(cmd, id, snapshot = data) {
   if (cmd === "revision") {
+    const form = currentForm();
+    const route = location.hash;
     const row = await request("/versions/" + id);
+    if (currentForm() !== form || route !== location.hash) return;
     const [kind, itemId] = id.split("@")[0].split("/");
     const latest = byId(data[kind], itemId)?.version || row.version;
     const fields = {question: "研究问题", description: "职责说明", instructions: "工作指令",
@@ -154,7 +162,7 @@ async function action(cmd, id) {
     const lines = Object.entries(fields).filter(([key]) => key in row && row[key] !== "")
       .map(([key, text]) => `<div><b>${text}</b><pre>${esc(row[key] ?? "缺失")}</pre></div>`);
     const move = (n, text) => button("revision", text, `${kind}/${itemId}@${n}`);
-    return dialog((row.name || row.title || row.group || row.agent?.name) + " · v" + row.version,
+    return dialog(data, (row.name || row.title || row.group || row.agent?.name) + " · v" + row.version,
       `<small>${when(row.updated)}　${row.version === latest ? "当前版本" : "历史快照"}
       ${esc(labels[row.status] || "")} ${row.confirmed ? "已核对" : ""}</small>` + lines.join(""), null, "",
       {footer: (row.version > 1 ? move(row.version - 1, "上一版") : "") +
@@ -170,17 +178,14 @@ async function action(cmd, id) {
   if (cmd === "group") { byRole = !byRole; render(); return; }
   if (cmd === "range") { days = Number(id); render(); return; }
   if (cmd === "download") return report(data, days, true);
+  const ctx = {data: snapshot, dialog: dialog.bind(null, snapshot), save};
   if (["new-source", "edit-source", "confirm-source", "search"].includes(cmd)) {
-    return sourceAction({data, dialog, save}, cmd, id);
+    return sourceAction(ctx, cmd, id);
   }
   if (["csv", "new-trial", "trial", "edit-trial", "confirm-trial", "grant", "revoke"].includes(cmd)) {
-    return experimentAction({data, dialog, save}, cmd, id);
+    return experimentAction({...ctx, close: () => syncDialog(editor, false)}, cmd, id);
   }
-  const run = async (jobId, promise) => {
-    await promise;
-    await action("job", jobId);
-  };
-  return delegation({data, dialog, save, run}, cmd, id);
+  return delegation({...ctx, showJob: jobId => action("job", jobId)}, cmd, id);
 }
 
 main.addEventListener("keydown", event => {
@@ -203,14 +208,15 @@ document.addEventListener("click", async event => {
   if (target && target.hash === location.hash) syncDialog(editor, false);
   const trigger = event.target.closest("[data-cmd]");
   if (!trigger || trigger.disabled || trigger.hasAttribute("aria-busy")) return;
+  const form = currentForm();
   trigger.setAttribute("aria-busy", "true");
   try {
-    await action(trigger.dataset.cmd, trigger.dataset.id);
+    await action(trigger.dataset.cmd, trigger.dataset.id, editor.contains(trigger) ? editorData : data);
     if (trigger.classList.contains("fastui-segment")) {
       main.querySelector(".fastui-segment[aria-pressed=true]")?.focus({preventScroll: true});
     }
   } catch (error) {
-    if (editor.open) editor.querySelector(".error").textContent = error.message;
+    if (form && form === currentForm()) form.querySelector(".error").textContent = error.message;
     else notice(error.message);
   } finally { trigger.removeAttribute("aria-busy"); }
 });

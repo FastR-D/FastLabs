@@ -75,6 +75,88 @@ def test_research_keyboard_and_dialog(browser, tmp_path, monkeypatch):
         page.close()
 
 
+def test_research_decisions_use_the_version_shown(browser, tmp_path, monkeypatch):
+    with serve(tmp_path, monkeypatch) as (origin, app):
+        def change(path, **body):
+            return app.research.change("local", path, body)
+
+        project = change("projects", title="Demo", question="Why?")["id"]
+        root = "projects/" + project
+        trial = change(root + "/experiments", group="R01", protocol="v1", metric="F1",
+                       source="log", baseline=70, result=71, status="finished")
+        page = browser.new_page(reduced_motion="reduce")
+        page.goto(f"{origin}/research.html#project/{project}/trials")
+        dialog = page.get_by_role("dialog")
+
+        def refresh_while_opening(label):
+            # A second session changed the record. Open its old detail before the GET returns.
+            def open_detail(route):
+                page.get_by_role("button", name=label).first.click()
+                route.continue_()
+
+            page.route(origin + "/api/research", open_detail, times=1)
+            refresh = page.locator("[data-cmd=refresh]")
+            refresh.click()
+            expect(dialog).to_be_visible()
+            expect(refresh).not_to_have_attribute("aria-busy", "true")
+
+        expect(page.get_by_role("button", name="R01")).to_be_visible()
+        change("experiments/" + trial["id"], version=trial["version"], result=85)
+        refresh_while_opening("R01")
+        expect(dialog.get_by_text("71", exact=True)).to_be_visible()
+        dialog.get_by_role("button", name="核对结果").click()
+        expect(dialog.get_by_role("alert")).to_contain_text("记录已更新")
+        assert not app.research.view("local")["experiments"][0]["confirmed"]
+        page.keyboard.press("Escape")
+
+        agent = next(a for a in app.research.view("local")["agents"] if a["role"] == "coordinator")
+
+        def assign(title):
+            return change(root + "/assignments", title=title, agent=agent["id"],
+                          agentVersion=agent["version"], acceptance="Review")
+
+        job = assign("委派甲")
+        path = "assignments/" + job["id"]
+        delivery = change(path + "/run", version=job["version"])
+        page.goto(f"{origin}/research.html?reload#project/{project}/work")
+        expect(page.get_by_role("button", name="委派甲")).to_be_visible()
+        assign("新增委派乙")
+        returned = change(path + "/return", version=delivery["version"], reason="Redo")
+        change(path + "/run", version=returned["version"])
+        refresh_while_opening("委派甲")
+        expect(dialog).not_to_contain_text("新增委派乙")
+        dialog.get_by_role("button", name="通过", exact=True).click()
+        dialog.get_by_label("复核意见").fill("OK")
+        dialog.get_by_role("button", name="确认通过").click()
+        expect(dialog.get_by_role("alert")).to_contain_text("记录已更新")
+        assert all(a["status"] != "accepted" for a in app.research.view("local")["attempts"])
+        page.close()
+
+
+def test_late_confirmation_preserves_new_draft(browser, tmp_path, monkeypatch):
+    with serve(tmp_path, monkeypatch) as (origin, app):
+        lab = app.research
+        project = lab.change("local", "projects", {"title": "Demo", "question": "Why?"})["id"]
+        lab.change("local", f"projects/{project}/experiments", dict(
+            group="R01", protocol="v1", metric="F1", source="log", baseline=70, result=71, status="finished"))
+        page = browser.new_page(reduced_motion="reduce")
+        page.goto(f"{origin}/research.html#project/{project}/trials")
+        page.get_by_role("button", name="R01").click()
+        draft = page.get_by_label("任务名称")
+
+        def start_draft(route):
+            page.keyboard.press("Escape")
+            page.get_by_role("button", name="新增委派").click()
+            draft.fill("保留草稿")
+            route.continue_()
+
+        page.route("**/confirm", start_draft, times=1)
+        page.get_by_role("button", name="核对结果").click()
+        expect(page.locator("main")).to_contain_text("已核对 1 / 1")
+        expect(draft).to_have_value("保留草稿")
+        page.close()
+
+
 def test_touch_and_theme_across_boards(browser, tmp_path, monkeypatch):
     with serve(tmp_path, monkeypatch) as (origin, app):
         app.add_repository("Demo", str(initialize_repo(tmp_path / "repo")))

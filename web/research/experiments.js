@@ -75,12 +75,11 @@ function trialForm(ctx, project, row) {
     '<small>仅已结束的实验保留实验值。重新运行后请填写新结果，历史数值可在旧版本中查看。</small>' +
     input("结果来源", "source", initial.source, "运行编号、文件位置或结果链接", false, 500) +
     input("进度说明（可选）", "progress", initial.progress, "例如 epoch 18/50", true, 400);
-  const form = dialog(row ? "更新实验记录" : "登记实验", contents, async body => {
+  const form = dialog(row ? "更新实验记录" : "登记实验", contents, body => {
     const projectId = body.project || project;
     delete body.project;
-    await save(row ? "experiments/" + row.id : `projects/${projectId}/experiments`,
-      {...body, version: row?.version});
-    if (project) location.hash = projectUrl(project, "trials");
+    return save(row ? "experiments/" + row.id : `projects/${projectId}/experiments`,
+      {...body, version: row?.version}, () => { if (project) location.hash = projectUrl(project, "trials"); });
   }, "保存记录");
   const status = form.elements.namedItem("status");
   const result = form.elements.namedItem("result");
@@ -133,7 +132,7 @@ export function experimentAction(ctx, cmd, id) {
   if (cmd === "trial") return trialDetail(ctx, row);
   if (cmd === "edit-trial") return trialForm(ctx, row.project, row);
   if (cmd === "confirm-trial") return ctx.save("experiments/" + id + "/confirm",
-    {version: row.version}).then(() => document.querySelector("#editor").close());
+    {version: row.version}, ctx.close);
   if (cmd === "grant" || cmd === "revoke") {
     const revoke = cmd === "revoke";
     const message = revoke ? "原凭据立即失效，已保存的结果保留。" :
@@ -141,17 +140,16 @@ export function experimentAction(ctx, cmd, id) {
     const interval = revoke ? "" : `<label class="fastui-field">无新观测提醒（分钟）
       <input class="fastui-input" type="number" name="silenceMinutes" min="1" max="10080" required value="${row.silenceMinutes || 30}">
       <small>请按实际更新频率设置。超时后会在面板的“待我处理”中提示。</small></label>`;
-    ctx.dialog(revoke ? "撤销回传" : "签发回传凭据", `<p>${message}</p>` + interval, async body => {
-      const result = await ctx.save("experiments/" + id + "/reporter",
-        {version: row.version, revoke, silenceMinutes: Number(body.silenceMinutes)});
-      if (!revoke) {
+    ctx.dialog(revoke ? "撤销回传" : "签发回传凭据", `<p>${message}</p>` + interval, body =>
+      ctx.save("experiments/" + id + "/reporter",
+        {version: row.version, revoke, silenceMinutes: Number(body.silenceMinutes)}, result => {
+        if (revoke) return;
         ctx.dialog("回传凭据 · 仅显示一次", `<p>将凭据保存为执行端的 FASTLAB_REPORT_TOKEN 环境变量，避免放入代码或日志。</p>
           <textarea class="fastui-textarea" aria-label="回传凭据" readonly>${esc(result.token)}</textarea>
           <p class="hint">回传地址</p><pre>${esc(location.origin)}/api/experiment-observations</pre>
           <p>在执行端设置 FASTLAB_REPORT_URL。远程服务器需能访问该地址，回环地址仅适用于本机。</p>
           <a class="fastui-button" href="/api/research/report-client" download>下载回传工具</a>
           <pre>python report_experiment.py --watch progress.json</pre>`);
-      }
-    }, revoke ? "确认撤销" : "确认签发", {danger: revoke});
+      }), revoke ? "确认撤销" : "确认签发", {danger: revoke});
   }
 }
