@@ -243,22 +243,21 @@ class AgentRunGate:
             self.condition.notify_all()
 
     def acquire(self, cancelled):
-        token = {"id": object()}
+        token = object()
         with self.condition:
             self.waiters.append(token)
-            while True:
-                if cancelled():
-                    try:
-                        self.waiters.remove(token)
-                    except ValueError:
-                        pass
-                    self.condition.notify_all()
-                    raise AgentRunCancelled("Agent 运行在排队期间被取消。")
-                if self.waiters[0] is token and self.active < self.limit:
-                    self.waiters.remove(token)
-                    self.active += 1
-                    return
-                self.condition.wait(timeout=0.1)
+            try:
+                while True:
+                    if cancelled():
+                        raise AgentRunCancelled("Agent 运行在排队期间被取消。")
+                    if self.waiters[0] is token and self.active < self.limit:
+                        self.active += 1
+                        return
+                    self.condition.wait(timeout=0.1)
+            finally:
+                # A failed cancellation probe must not strand the queue head.
+                self.waiters.remove(token)
+                self.condition.notify_all()
 
     def release(self):
         with self.condition:
@@ -276,6 +275,40 @@ class AgentRunGate:
                 "queued": len(self.waiters),
                 "limit": self.limit,
             }
+
+
+def checked_verification(plan):
+    """Derive both decisions from the actual criteria, including on older tasks."""
+    raw = plan.get("verification")
+    criteria = plan.get("acceptance")
+    if not (
+        isinstance(raw, dict) and isinstance(raw.get("passed"), bool)
+        and isinstance(raw.get("results"), list)
+        and isinstance(criteria, list) and criteria
+        and all(isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"]
+                for item in criteria + raw["results"])
+    ):
+        return {"passed": False, "manualReviewAllowed": False, "results": [],
+                "summary": "验收记录格式无效，请重新验收。"}
+    expected = {item["id"] for item in criteria}
+    results = raw["results"]
+    complete = (
+        len(expected) == len(criteria) == len(results)
+        and expected == {item["id"] for item in results}
+        and all(item.get("status") in ("passed", "failed", "unclear")
+                and isinstance(item.get("evidence"), str) for item in results)
+    )
+    passed = complete and raw["passed"] and all(item["status"] == "passed" for item in results)
+    reviewable = (
+        complete and any(item["status"] == "unclear" for item in results)
+        and not any(item["status"] == "failed" for item in results)
+    )
+    checked = {**raw, "passed": passed, "manualReviewAllowed": reviewable}
+    if not complete:
+        checked["summary"] = "验收分项缺失、重复或无效，请重新验收。"
+    elif raw["passed"] and not passed:
+        checked["summary"] = "验收总评与分项不一致，请核对分项结果。"
+    return checked
 
 
 class Store:
@@ -2775,18 +2808,14 @@ class FastLab:
                     % (code, (" 原因：%s" % detail) if detail else "")
                 )
             verification = self.parse_json_result(final)
-            expected = {item["id"] for item in task["plan"]["acceptance"]}
-            actual = {str(item.get("id")) for item in verification.get("results", [])}
-            passed = bool(verification.get("passed")) and expected == actual and all(
-                item.get("status") == "passed" for item in verification.get("results", [])
-            )
             with self._task_lock(task_id):
                 current_task = self.require_task(task_id)
                 plan = dict(current_task.get("plan") or {})
+                verification = checked_verification({**plan, "verification": verification})
                 plan["verification"] = verification
                 plan["verificationCommit"] = verified_commit
                 self.store.update_task(task_id, plan_json=json.dumps(plan, ensure_ascii=False))
-                if not passed:
+                if not verification["passed"]:
                     self._transition_task(
                         task_id, "needs_attention", "task.attention",
                         "最终验收未通过，请查看验收证据。",
@@ -2855,7 +2884,12 @@ class FastLab:
         if not task["subtasks"] or any(item["status"] != "succeeded" for item in task["subtasks"]):
             raise ValueError("只有全部子任务成功后才能重新验收。")
         self._verification_workspace(task)
-        self.store.update_task(task_id, error=None, cancel_requested=0)
+        # A failed or interrupted retry cannot retain a prior authorization to deliver.
+        plan = dict(task.get("plan") or {})
+        plan.pop("verification", None)
+        plan.pop("verificationCommit", None)
+        self.store.update_task(task_id, plan_json=json.dumps(plan, ensure_ascii=False),
+                               error=None, cancel_requested=0)
         self._transition_task(
             task_id, "verifying", "task.verifying", "用户要求重新执行最终验收。"
         )
@@ -2875,13 +2909,13 @@ class FastLab:
             ):
                 raise ValueError("子任务尚未全部成功，不能人工确认验收。")
             plan = dict(task.get("plan") or {})
-            verification = dict(plan.get("verification") or {})
+            verification = checked_verification(plan)
             results = [dict(item) for item in verification.get("results", [])]
-            if not results or any(item.get("status") == "failed" for item in results):
+            if any(item.get("status") == "failed" for item in results):
                 raise ValueError("存在明确失败项，不能用人工确认覆盖；请先修复后重试。")
+            if not verification["manualReviewAllowed"]:
+                raise ValueError("仅可确认验收分项完整且含不确定项的任务，请重新验收。")
             unclear = [item for item in results if item.get("status") == "unclear"]
-            if not unclear:
-                raise ValueError("当前验收没有可人工确认的不确定项。")
             for item in unclear:
                 item["agentStatus"] = "unclear"
                 item["status"] = "passed"
@@ -2890,6 +2924,7 @@ class FastLab:
                 )
             verification.update({
                 "passed": True,
+                "manualReviewAllowed": False,
                 "summary": "自动验收未发现明确失败；用户已完成人工运行时验收：%s" % evidence,
                 "results": results,
                 "manualReview": {"evidence": evidence, "confirmedAt": utc_now()},
@@ -2917,8 +2952,8 @@ class FastLab:
     def deliver_task(self, task_id):
         with self._task_lock(task_id):
             task = self.require_task(task_id)
-            verification = (task.get("plan") or {}).get("verification") or {}
-            if not verification.get("passed"):
+            if (task["status"] not in {"completed", "needs_attention"}
+                    or not checked_verification(task.get("plan") or {})["passed"]):
                 raise ValueError("只有最终验收通过的任务可以交付。")
             if not task["subtasks"] or any(
                 item["status"] != "succeeded" for item in task["subtasks"]
@@ -2967,7 +3002,7 @@ class FastLab:
                 raise ValueError("任务仍在运行，请先停止任务。")
             deleted_branches = self._cleanup_task_git(task_id)
             refreshed = self.require_task(task_id)
-            verification = (refreshed.get("plan") or {}).get("verification") or {}
+            verification = checked_verification(refreshed.get("plan") or {})
             if refreshed.get("delivered_commit") and verification.get("passed"):
                 self._transition_task(
                     task_id, "completed", "task.cleaned",
@@ -3447,6 +3482,9 @@ class FastLab:
 
     @staticmethod
     def _public_task(task):
+        plan = task.get("plan") or {}
+        if "verification" in plan:
+            task["plan"] = {**plan, "verification": checked_verification(plan)}
         task["role_settings"] = {
             role: {
                 key: value for key, value in setting.items()
@@ -3623,7 +3661,7 @@ class FastLab:
             cleanup="已清理" if task.get("cleaned_at") else "保留中",
             rows="\n".join(rows) if task["subtasks"] else "计划生成中。",
         )
-        verification = plan.get("verification") or {}
+        verification = checked_verification(plan) if "verification" in plan else {}
         result_map = {str(item.get("id")): item for item in verification.get("results", [])}
         acceptance_lines = []
         for item in plan.get("acceptance", []):

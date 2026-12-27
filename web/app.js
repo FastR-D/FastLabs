@@ -271,8 +271,7 @@ function renderTask(task) {
   const verification = task.plan?.verification || {};
   const verificationResults = verification.results || [];
   const manualVerificationAllowed = task.status === "needs_attention"
-    && verificationResults.some((item) => item.status === "unclear")
-    && !verificationResults.some((item) => item.status === "failed")
+    && verification.manualReviewAllowed === true
     && allSubtasksSucceeded;
   const ready = task.subtasks.length && task.subtasks.every((item) => item.executor) && verifier.executor;
   const actionButtons = [];
