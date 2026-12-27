@@ -132,6 +132,55 @@ def test_reassign_requires_same_role_and_preserves_returned_attempt(workspace):
         act(workspace, cancelled, "run")
 
 
+def test_coordinator_checks_frozen_task_versions_without_cascading(workspace):
+    from lab_research import Conflict
+
+    project, agents = setup_project(workspace)
+    summary = assign(workspace, project, agents["coordinator"])
+    step = assign(workspace, project, agents["literature"])
+    followup = assign(workspace, project, agents["coordinator"], [summary["id"]])
+    submitted = act(workspace, summary, "run")
+    attempt = workspace.view("local")["attempts"][0]
+    ref = f"assignments/{step['id']}@1"
+    assert ref in attempt["refs"]
+    assert not any(summary["id"] in key for key in attempt["refs"])
+    act(workspace, step, "pause")
+    assert workspace.revision("local", ref)["status"] == "ready"
+    with pytest.raises(Conflict, match="退回"):
+        act(workspace, submitted, "accept", reason="清单已过期")
+    returned = act(workspace, submitted, "return", reason="重新检查任务状态")
+    fresh = act(workspace, returned, "run")
+    act(workspace, fresh, "accept", reason="状态最新")
+    # Accepting the summary unlocks its own downstream task, without withdrawing itself.
+    assert detail(workspace, followup)["status"] == "ready"
+    assert detail(workspace, summary)["status"] == "accepted"
+
+
+def test_observation_heartbeat_preserves_decisions_but_progress_reopens_work(workspace):
+    from lab_research.reporters import observe
+
+    project, agents = setup_project(workspace)
+    pair = register(workspace, project, status="running", result=None)
+    grant = workspace.change("local", f"experiments/{pair['id']}/reporter", {"version": 1})
+    auth = "Bearer " + grant["token"]
+    observe(workspace.store, auth, {"seq": 1, "status": "running", "progress": "epoch 1"}, False)
+
+    def approved(role, depends=None):
+        job = assign(workspace, project, agents[role], depends)
+        return act(workspace, act(workspace, job, "run"), "accept", reason="已核对")
+
+    checked = approved("experiment")
+    review = approved("reviewer", [checked["id"]])
+    for seq, fields in [(2, {"progress": "epoch 1"}), (3, {})]:
+        observe(workspace.store, auth, {"seq": seq, "status": "running", **fields}, False)
+        assert detail(workspace, checked) == checked
+        assert detail(workspace, review) == review
+    assert workspace.view("local")["experiments"][0]["version"] == 5
+    observe(workspace.store, auth, {"seq": 4, "status": "running", "progress": "epoch 2"}, False)
+    assert detail(workspace, checked)["status"] == "ready"
+    assert detail(workspace, review)["status"] == "waiting"
+
+
 def register(workspace, project, group="S1", **extra):
     return workspace.change("local", f"projects/{project}/experiments", {
         "group": group, "protocol": "eval v1", "metric": "F1 (%)", "source": "vps/log",

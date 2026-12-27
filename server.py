@@ -20,6 +20,7 @@ import uuid
 from collections import deque
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import unquote, urlparse
@@ -3996,7 +3997,15 @@ class FastLabHandler(BaseHTTPRequestHandler):
             raise ValueError("请求内容过大。")
         if not length:
             return {}
-        return json.loads(self.rfile.read(length).decode("utf-8"))
+        payload = self.rfile.read(length).decode("utf-8")
+        path = unquote(urlparse(self.path).path)
+        if path.startswith("/api/research/") or path == "/api/experiment-observations":
+            # Keep the submitted decimal precision. Sequence numbers and versions stay integers.
+            try:
+                return json.loads(payload, parse_float=Decimal)
+            except InvalidOperation as exc:
+                raise ValueError("实验数值超出支持范围。") from exc
+        return json.loads(payload)
 
     def json_response(self, status, payload, cookie=None):
         if (self.app.web_accounts.enabled and getattr(self, 'account', None) and self.command == 'POST'

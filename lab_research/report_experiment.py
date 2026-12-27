@@ -48,7 +48,8 @@ def watch(origin, token, path, interval):
                 data = source.read(8193)
             if len(data) > 8192:
                 raise ValueError("进度文件最多 8192 字节。")
-            sample = json.loads(data.decode("utf-8-sig"))
+            # Preserve the lexical result across the file -> JSON round trip.
+            sample = json.loads(data.decode("utf-8-sig"), parse_float=str)
             if (not isinstance(sample, dict) or type(sample.get("seq")) is not int
                     or sample["seq"] <= 0):
                 raise ValueError("请提供正整数 seq。")

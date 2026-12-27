@@ -20,9 +20,14 @@ def number(value):
     if value in (None, ""):
         return None
     text = str(value).strip()
-    if not re.fullmatch(r"[+-]?[0-9]{1,12}(?:\.[0-9]{1,12})?", text):
+    if not re.fullmatch(r"[+-]?(?:[0-9]{1,12}(?:\.[0-9]{1,12})?"
+                        r"|[0-9]{1,24}(?:\.[0-9]{1,23})?[eE][+-]?[0-9]{1,3})", text):
         raise ValueError("实验数值应为有限小数，缺失请留空。")
-    return format(Decimal(text), "f")
+    decimal = Decimal(text)
+    # Check the expanded integer and fractional widths before formatting.
+    if decimal.adjusted() >= 12 or decimal.as_tuple().exponent < -12:
+        raise ValueError("实验数值的整数和小数部分各最多 12 位。")
+    return format(decimal, "f")
 
 
 def fixed(value):

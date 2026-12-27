@@ -4,6 +4,11 @@ from .experiments import STATES, compare, grouping, summary
 from .ledger import Conflict
 
 
+def coordinator_inputs(ledger, item):
+    return {f"assignments/{job['id']}@{job['version']}": job
+            for job in ledger.all("assignments", item["project"]) if job["id"] != item["id"]}
+
+
 def prepare(ledger, item, parents):
     project_id = item["project"]
     project = ledger.get("projects", project_id)
@@ -47,8 +52,10 @@ def prepare(ledger, item, parents):
         # sources or results from outside this assignment's comparison.
         return {"text": "\n\n".join(context), "refs": refs}
     if role == "coordinator":
-        others = [child for child in ledger.all("assignments", project_id) if child["id"] != item["id"]]
-        context.extend(f"· {job['title']} · {job['agent']['name']} · {job['status']}" for job in others)
+        others = coordinator_inputs(ledger, item)
+        refs.extend(others)
+        context.extend(f"· {job['title']} · {job['agent']['name']} · {job['status']}"
+                       for job in others.values())
         if not others:
             context.append("还没有其他委派。下一步可登记实验或关联原文。")
     for parent in parents:

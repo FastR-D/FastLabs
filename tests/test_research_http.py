@@ -100,6 +100,33 @@ def test_restarted_experiment_never_reuses_the_previous_result(tmp_path, monkeyp
             assert check.status_code == 409
 
 
+def test_metric_precision_survives_json_and_reporter_round_trip(tmp_path, monkeypatch):
+    with (serve(tmp_path, monkeypatch) as (origin, app),
+          httpx.Client(base_url=origin, trust_env=False) as client,
+          httpx.Client(base_url=origin, trust_env=False) as observer):
+        project = app.research.change("local", "projects", {"title": "Small", "question": "Scale?"})
+        headers = {"Origin": origin, "X-CSRF-Token": client.get("/api/fastcas/status").json()["csrf"]}
+        for index, raw in enumerate(["0.00001", '"0.00001"', "1e-5", '"1e-5"', "1e-12"]):
+            data = ('{"protocol":"A","metric":"loss","group":"S%d","status":"running",'
+                    '"baseline":123456789012.123456789012,"source":"log"}' % index)
+            trial = client.post(f"/api/research/projects/{project['id']}/experiments",
+                                headers=headers, content=data).raise_for_status().json()
+            assert trial["baseline"] == "123456789012.123456789012"
+            grant = app.research.change("local", f"experiments/{trial['id']}/reporter", {"version": 1})
+            auth = {"Authorization": "Bearer " + grant["token"]}
+
+            def report(value):
+                return observer.post("/api/experiment-observations", headers=auth,
+                                     content='{"seq":1,"status":"finished","result":' + value + '}')
+
+            if index == 0:
+                for invalid in ("1e-13", "1e12", "1e999999999999999999999999", '"1e-999"', "true"):
+                    assert report(invalid).status_code == 400
+            assert report(raw).status_code == 200
+            current = app.research.revision("local", f"experiments/{trial['id']}@3")
+            assert current["result"] == ("0.000000000001" if raw == "1e-12" else "0.00001")
+
+
 def test_hosted_owners_cannot_bind_someone_elses_git_task_or_read_private_project(tmp_path, monkeypatch):
     with serve(tmp_path, monkeypatch, True) as (origin, app):
         accounts = app.web_accounts
@@ -147,7 +174,7 @@ def test_standalone_reporter_delivers_and_seals_a_finished_pair(tmp_path, monkey
                      group="S1", status="running", baseline="1.00", source="scores.csv")
         grant = change(f"experiments/{row['id']}/reporter", version=row["version"])
         watch = tmp_path / "latest.json"
-        watch.write_text('{"seq":1, "status":"finished", "result":1.25}', encoding="utf-8")
+        watch.write_text('{"seq":1, "status":"finished", "result":123456789012.123456789012}', encoding="utf-8")
         script = Path(__file__).resolve().parents[1] / "lab_research" / "report_experiment.py"
         process = subprocess.run([sys.executable, str(script), "--watch", str(watch)],
             env={**os.environ, "FASTLAB_REPORT_URL": origin, "FASTLAB_REPORT_TOKEN": grant["token"]},
@@ -156,7 +183,7 @@ def test_standalone_reporter_delivers_and_seals_a_finished_pair(tmp_path, monkey
         assert grant["token"] not in process.stdout + process.stderr
         view = app.research.view("local")
         assert view["reporters"] == {}
-        assert view["experiments"][0]["difference"] == "+0.25"
+        assert view["experiments"][0]["difference"] == "+123456789011.123456789012"
         assert not view["experiments"][0]["confirmed"]
 
 

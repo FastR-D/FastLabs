@@ -102,6 +102,9 @@ def observe(store, authorization, body, hosted):
             revoke(ledger, row["id"])
         else:
             db.execute("UPDATE research_reporters SET last_seq=? WHERE digest=?", (seq, digest))
-        assignments.invalidate(ledger, row["project"], {"experiment", "analysis"},
-                               {experiments.grouping(row)})
+        # Keep every observation for timing and history. Only material changes
+        # to the fields a reporter can write supersede existing deliveries.
+        if any(updated[key] != row[key] for key in ("status", "progress", "result")):
+            assignments.invalidate(ledger, row["project"], {"experiment", "analysis"},
+                                   {experiments.grouping(row)})
         return {"received": seq}

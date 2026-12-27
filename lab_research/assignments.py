@@ -3,7 +3,7 @@
 from .agents import ROLES
 from .experiments import grouping
 from .ledger import Conflict, check_version, field
-from .materials import prepare
+from .materials import coordinator_inputs, prepare
 from .runner import prompt
 
 
@@ -140,6 +140,12 @@ def decide(ledger, item, action, body):
     attempt = ledger.get("attempts", item["attempt"])
     if action == "accept" and item.get("reviewer") and not attempt.get("check", {}).get("text"):
         raise Conflict("请先完成指定的复核步骤，再由你确认。")
+    if action == "accept" and item["agent"]["role"] == "coordinator":
+        # Check the snapshot at approval, without turning observed jobs into
+        # dependencies. Approving this very checklist can unlock one of them.
+        frozen = {ref for ref in attempt["refs"] if ref.startswith("assignments/")}
+        if frozen != coordinator_inputs(ledger, item).keys():
+            raise Conflict("课题分工已更新，请退回清单并重新派发。")
     status = "accepted" if action == "accept" else "returned"
     label = "通过" if status == "accepted" else "退回"
     ledger.put("attempts", {"decision": action, "reason": reason, "status": status}, "",
