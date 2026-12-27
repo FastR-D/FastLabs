@@ -34,6 +34,7 @@ from agent_adapter import (
     RESUME_CAPABILITY,
     VERIFY_CAPABILITY,
     WRITE_CAPABILITY,
+    child_environment,
 )
 from feishu_gateway import FeishuGateway
 from feishu_help import help_payload as feishu_help_payload
@@ -60,6 +61,12 @@ TASK_STATES = {
 }
 SUBTASK_STATES = {"pending", "running", "succeeded", "failed", "blocked", "cancelled"}
 LOCAL_ENV_KEYS = {
+    "FASTLAB_PUBLIC_URL",
+    "FASTLAB_WEB_FASTCAS_ISSUER",
+    "FASTLAB_WEB_FASTCAS_CLIENT_ID",
+    "FASTLAB_WEB_FASTCAS_CLIENT_SECRET",
+    "FASTLAB_ADMIN_EMAIL",
+    "FASTLAB_ADMIN_PASSWORD",
     "FEISHU_APP_ID",
     "FEISHU_APP_SECRET",
     "FASTLAB_FEISHU_ALLOWED_OPEN_IDS",
@@ -1141,7 +1148,7 @@ class FastLab:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 timeout=timeout,
-                env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+                env={**child_environment(), "GIT_TERMINAL_PROMPT": "0"},
             )
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError("Git 命令超时。") from exc
@@ -3079,6 +3086,7 @@ class FastLab:
             except subprocess.TimeoutExpired:
                 subprocess.run(
                     ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                    env=child_environment(),
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     check=False,
