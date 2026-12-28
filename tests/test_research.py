@@ -218,6 +218,23 @@ def test_comparison_keeps_the_denominator_and_never_substitutes_a_missing_cell(w
     assert "0.17" in workspace.view("local")["attempts"][0]["text"]
 
 
+def test_averaging_small_paired_differences_keeps_their_sign(workspace):
+    from decimal import Decimal
+
+    project, agents = setup_project(workspace)
+    for index, result in enumerate(["-1e-12", "0", "0", "0"]):
+        confirm(workspace, register(workspace, project, str(index), baseline="0", result=result))
+        if index == 1:
+            pair = workspace.view("local")["comparisons"][0]
+            assert Decimal(pair["median"]) == Decimal("-5e-13")
+    summary = workspace.view("local")["comparisons"][0]
+    assert summary["negative"] == 1 and summary["positive"] == 0
+    assert Decimal(summary["mean"]) == Decimal("-2.5e-13")
+    assert summary["median"] == "0.00"
+    act(workspace, assign(workspace, project, agents["analysis"]), "run")
+    assert "平均差 -0.00000000000025" in workspace.view("local")["attempts"][0]["text"]
+
+
 def test_source_correction_reopens_analysis_and_blocks_its_writing_only(workspace):
     project, agents = setup_project(workspace)
     pair = confirm(workspace, register(workspace, project))

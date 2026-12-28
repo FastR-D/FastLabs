@@ -31,8 +31,8 @@ def number(value):
 
 
 def fixed(value):
-    # Preserve small non-zero effects instead of rounding every metric to two places.
-    digits = max(2, min(12, -value.adjusted() + 1)) if value else 2
+    # Averages can be smaller than the 12-place input resolution.
+    digits = max(2, -value.adjusted() + 1) if value else 2
     return format(round_decimal(value, digits), "f")
 
 
