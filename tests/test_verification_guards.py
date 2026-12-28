@@ -1,6 +1,7 @@
 """Regression coverage for verification decisions and the shared agent queue."""
 
 import json
+import threading
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -83,6 +84,90 @@ def test_verifier_stores_checked_decision_before_manual_review(pending, tmp_path
     assert reviewed["passed"] is True
     assert reviewed["manualReviewAllowed"] is False
     app._deliver_integration.assert_called_once_with(key)
+
+
+@pytest.mark.parametrize("restart,code", [(False, 0), (True, 0), (True, 1)])
+def test_late_verdict_after_cancel_is_ignored(pending, tmp_path, restart, code):
+    app, key = pending
+    report = record(app, key, True, [("A1", "passed"), ("A2", "passed")])
+    app.store.update_task(key, integration_worktree=str(tmp_path))
+    app._spawn = Mock()
+    app.verify_task(key)
+    app._create_verification_worktree = Mock(return_value=tmp_path)
+    app._remove_verification_worktree = Mock()
+    app._git = Mock(return_value=SimpleNamespace(stdout="commit"))
+
+    def finish_after_cancel(*args, **kwargs):
+        app.cancel_task(key)
+        app._finish_cancel(app.require_task(key))
+        if restart:
+            # The revised work can reach verification before the old agent returns.
+            app.store.update_subtask(key + ":S1", worktree=str(tmp_path), executor="codex")
+            app.revise_subtask(key + ":S1", "revise")
+            app.store.update_subtask(key + ":S1", status="succeeded")
+            app._verify_task = Mock()
+            app._scheduler(key)
+        return code, "thread", json.dumps(report["verification"])
+
+    app._run_agent = finish_after_cancel
+    app._verify_task(key)
+    app._deliver_integration.assert_not_called()
+    assert app.task_payload(key)["status"] == ("verifying" if restart else "cancelled")
+    assert "verification" not in app.task_payload(key)["plan"]
+
+
+def test_followup_during_scheduler_exit_is_picked_up(pending, tmp_path):
+    app, key = pending
+    app.store.update_task(key, status="running")
+    app.store.update_subtask(key + ":S1", session_id="session", worktree=str(tmp_path),
+                             executor="codex")
+    app._spawn = Mock()
+    app.schedulers[key] = threading.current_thread()
+
+    def cancel_then_resume(task_id):
+        app.cancel_task(task_id)
+        app._finish_cancel(app.require_task(task_id))
+        app.message_subtask(key + ":S1", "revise")
+
+    app._verify_task = cancel_then_resume
+    app._scheduler(key)
+    assert app.require_task(key)["subtasks"][0]["status"] == "pending"
+    app._spawn.assert_any_call(app._scheduler, key)
+
+
+def test_delayed_cancel_cleanup_cannot_cancel_a_retry(pending):
+    app, key = pending
+    app.store.update_task(key, status="running")
+    app.store.update_subtask(key + ":S1", status="running")
+    app._spawn = Mock()
+    app._ensure_scheduler = Mock()
+    app.cancel_task(key)
+    # The scheduler observes cancellation before the background cleanup runs.
+    app._finish_cancel(app.require_task(key))
+    app.retry_subtask(key + ":S1")
+    finish, task = app._spawn.call_args.args
+    finish(task)
+    retried = app.require_task(key)
+    assert retried["status"] == "running"
+    assert retried["subtasks"][0]["status"] == "pending"
+
+
+def test_resume_cannot_race_verification_and_invalidates_previous_result(pending, tmp_path):
+    app, key = pending
+    plan = record(app, key, True, [("A1", "passed"), ("A2", "passed")])
+    plan["verificationCommit"] = "old"
+    app.store.update_task(key, status="verifying", plan_json=json.dumps(plan))
+    app.store.update_subtask(key + ":S1", session_id="session", worktree=str(tmp_path),
+                             executor="codex")
+    app._ensure_scheduler = Mock()
+    with pytest.raises(ValueError, match="验收"):
+        app.message_subtask(key + ":S1", "revise")
+    app._ensure_scheduler.assert_not_called()
+    app.store.update_task(key, status="needs_attention")
+    resumed = app.message_subtask(key + ":S1", "revise")
+    assert resumed["status"] == "running"
+    assert "verification" not in resumed["plan"]
+    assert "verificationCommit" not in resumed["plan"]
 
 
 def test_reverification_discards_previous_pass_before_starting(pending, tmp_path):

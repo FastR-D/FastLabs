@@ -212,6 +212,29 @@ class FastLabIntegrationTests(unittest.TestCase):
         self.assertEqual(delivered["delivered_commit"], git(self.repo, "rev-parse", "main"))
         self.assertTrue((self.repo / "result-S1.txt").is_file())
 
+    def test_delivery_rechecks_changed_integration_even_when_target_is_unchanged(self):
+        task = self.prepare_task()
+        self.app.start_task(task["id"])
+        dirty = self.repo / "dirty.txt"
+        dirty.write_text("user edit", encoding="utf-8")
+        attention = self.wait_for_status(task["id"], "needs_attention")
+        integration = Path(attention["integration_worktree"])
+        git(integration, "-c", "user.name=Test", "-c", "user.email=test@fastlab.local",
+            "commit", "--allow-empty", "-m", "integration changed after verification")
+        new_head = git(integration, "rev-parse", "HEAD")
+        self.assertNotEqual(new_head, attention["plan"]["verificationCommit"])
+        dirty.unlink()
+        with patch.object(self.app, "_spawn") as spawn:
+            rechecking = self.app.deliver_task(task["id"])
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), attention["base_commit"])
+        self.assertEqual(rechecking["status"], "verifying")
+        self.assertNotIn("verification", rechecking["plan"])
+        spawn.assert_called_once_with(self.app._verify_task, task["id"])
+        self.app._verify_task(task["id"])
+        completed = self.app.task_payload(task["id"])
+        self.assertEqual(completed["plan"]["verificationCommit"], new_head)
+        self.assertEqual(completed["delivered_commit"], new_head)
+
     def test_delivery_reconciles_new_target_commit_and_reverifies(self):
         task = self.prepare_task()
         os.environ["FASTLAB_FAKE_DELAY"] = "0.16"
