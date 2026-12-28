@@ -150,6 +150,6 @@ export function experimentAction(ctx, cmd, id) {
           <p>在执行端设置 FASTLAB_REPORT_URL。远程服务器需能访问该地址，回环地址仅适用于本机。</p>
           <a class="fastui-button" href="/api/research/report-client" download>下载回传工具</a>
           <pre>python report_experiment.py --watch progress.json</pre>`);
-      }), revoke ? "确认撤销" : "确认签发", {danger: revoke});
+      }, {beforeRefresh: !revoke}), revoke ? "确认撤销" : "确认签发", {danger: revoke});
   }
 }

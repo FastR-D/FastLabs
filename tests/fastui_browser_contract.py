@@ -157,6 +157,78 @@ def test_late_confirmation_preserves_new_draft(browser, tmp_path, monkeypatch):
         page.close()
 
 
+def test_committed_changes_survive_a_failed_refresh(browser, tmp_path, monkeypatch):
+    with serve(tmp_path, monkeypatch) as (origin, app):
+        lab = app.research
+        project = lab.change("local", "projects", {"title": "Demo", "question": "Why?"})["id"]
+        trial = lab.change("local", f"projects/{project}/experiments", dict(
+            group="R01", protocol="v1", metric="F1", source="log", baseline=70, status="running"))
+        page = browser.new_page(reduced_motion="reduce")
+        page.goto(f"{origin}/research.html#project/{project}/trials")
+        dialog = page.get_by_role("dialog")
+        page.get_by_role("button", name="R01").click()
+        dialog.get_by_role("button", name="启用回传").click()
+
+        def interrupt_refresh(route):
+            route.fulfill(status=503, json={"error": "刷新失败"})
+
+        # Only the GET fails. The new one-time credential is already active.
+        page.route(origin + "/api/research", interrupt_refresh, times=1)
+        dialog.get_by_role("button", name="确认签发").click()
+        expect(page.locator("#synced")).to_contain_text("同步中断")
+        assert trial["id"] in lab.view("local")["reporters"]
+        token = dialog.get_by_label("回传凭据", exact=True)
+        expect(token).to_be_visible(timeout=2000)
+        assert len(token.input_value()) == 43
+        assert token.input_value() not in str(lab.view("local"))
+        page.keyboard.press("Escape")
+
+        # A successful creation must not leave a retryable form on screen.
+        page.get_by_role("button", name="新增委派").click()
+        dialog.get_by_label("任务名称").fill("只建一次")
+        dialog.get_by_label("验收要求").fill("核对结果")
+        page.route(origin + "/api/research", interrupt_refresh, times=1)
+        dialog.get_by_role("button", name="确认委派").click()
+        expect(dialog).to_have_count(0)
+        expect(page.locator("#notices")).to_contain_text("已保存")
+        assert [job["title"] for job in lab.view("local")["assignments"]] == ["只建一次"]
+        page.locator("[data-cmd=refresh]").click()
+        expect(page.locator("#synced")).to_contain_text("已同步")
+        page.close()
+
+
+def test_submitting_a_draft_locks_only_the_original_enabled_controls(browser, tmp_path, monkeypatch):
+    with serve(tmp_path, monkeypatch) as (origin, app):
+        project = app.research.change("local", "projects", {"title": "Demo", "question": "Why?"})["id"]
+        page = browser.new_page(reduced_motion="reduce")
+        page.goto(f"{origin}/research.html#project/{project}/trials")
+        page.get_by_role("button", name="登记实验").click()
+        dialog = page.get_by_role("dialog")
+        dialog.get_by_label("比较口径").fill("A")
+        dialog.get_by_label("指标与单位").fill("F1")
+        dialog.get_by_label("组别").fill("R01")
+        source = dialog.get_by_label("结果来源")
+        source.fill("first.csv")
+        editable = []
+
+        def reject(route):
+            editable.append(source.is_editable())
+            route.fulfill(status=409, json={"error": "请核实记录"})
+
+        page.route(origin + f"/api/research/projects/{project}/experiments", reject, times=1)
+        dialog.get_by_role("button", name="保存记录").click()
+        expect(dialog.get_by_role("alert")).to_contain_text("请核实记录")
+        assert editable == [False]
+        expect(source).to_be_editable()
+        expect(source).to_have_value("first.csv")
+        expect(dialog.get_by_label("实验值")).to_be_disabled()
+        source.fill("corrected.csv")
+        dialog.get_by_role("button", name="保存记录").click()
+        expect(dialog).to_have_count(0)
+        assert app.research.view("local")["experiments"][0]["source"] == "corrected.csv"
+        page.close()
+
+
 def test_touch_and_theme_across_boards(browser, tmp_path, monkeypatch):
     with serve(tmp_path, monkeypatch) as (origin, app):
         app.add_repository("Demo", str(initialize_repo(tmp_path / "repo")))

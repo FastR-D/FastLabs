@@ -82,11 +82,20 @@ async function refresh(force = false) {
 // A write may finish after Escape, navigation, or another dialog replacing this form.
 const currentForm = () => editor.open ? editor.querySelector("form") : null;
 
-async function save(path, body, onSaved) {
+async function save(path, body, onSaved, {beforeRefresh = false} = {}) {
   const form = currentForm();
   const result = await request("/" + path, body);
-  await refresh(true);
-  if (form && form === currentForm()) return onSaved?.(result);
+  const stillOpen = () => form && form === currentForm();
+  // A one-time receipt must not depend on a second request succeeding.
+  if (beforeRefresh && stillOpen()) onSaved(result);
+  try {
+    await refresh(true);
+  } catch {
+    if (stillOpen()) syncDialog(editor, false);
+    notice("已保存，但同步中断。请刷新查看最新记录，无需重复提交。");
+    return;
+  }
+  if (!beforeRefresh && stillOpen()) return onSaved?.(result);
 }
 
 function clearEditor() {
@@ -116,8 +125,9 @@ function dialog(snapshot, title, html, submit, label = "保存", {footer = "", d
     if (!submit || form.getAttribute("aria-busy") === "true") return;
     const fields = new FormData(form);
     form.setAttribute("aria-busy", "true");
-    const buttons = editor.querySelectorAll("button:enabled");
-    buttons.forEach(b => b.disabled = true);
+    // Freeze the submitted values while waiting, without unlocking role-specific fields on error.
+    const controls = editor.querySelectorAll(":is(button, input, select, textarea):enabled");
+    controls.forEach(control => control.disabled = true);
     try {
       const result = await submit(Object.fromEntries(fields), fields);
       if (form.isConnected && result !== false) syncDialog(editor, false);
@@ -126,7 +136,7 @@ function dialog(snapshot, title, html, submit, label = "保存", {footer = "", d
       form.querySelector(".error").scrollIntoView({block: "nearest"});
     } finally {
       form.removeAttribute("aria-busy");
-      buttons.forEach(b => b.disabled = false);
+      controls.forEach(control => control.disabled = false);
     }
   };
   syncDialog(editor, true);
