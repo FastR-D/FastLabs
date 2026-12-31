@@ -20,6 +20,7 @@ import uuid
 from collections import deque
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import unquote, urlparse
@@ -40,6 +41,9 @@ from feishu_gateway import FeishuGateway
 from feishu_help import help_payload as feishu_help_payload
 from fastcas_pairing import FastCASPairing
 from web_accounts import WebAccounts
+from lab_research import Conflict, ResearchWorkspace, report_experiment
+from lab_research.reporters import observe
+from lab_research.runner import TextModel
 
 
 APP_ROOT = Path(__file__).resolve().parent
@@ -76,6 +80,9 @@ LOCAL_ENV_KEYS = {
     "FASTLAB_CLAUDE_BIN",
     "FASTLAB_CLAUDE_EXTRA_ALLOWED_TOOLS",
     "FASTLAB_AGENT_TIMEOUT",
+    "FASTLAB_RESEARCH_MODEL_URL",
+    "FASTLAB_RESEARCH_MODEL",
+    "FASTLAB_RESEARCH_MODEL_KEY",
     "FASTLAB_FASTCAS_ISSUER",
     "FASTLAB_FASTCAS_CLIENT_ID",
     "FASTLAB_FASTCAS_ALLOW_LOOPBACK_HTTP",
@@ -974,6 +981,8 @@ class Store:
 class FastLab:
     def __init__(self, workspace=None, data_dir=None, codex_bin=None, agent_adapter=None,
                  claude_bin=None, planner=None):
+        # Capture the optional service credential before starting Git or CLI processes.
+        model = TextModel.configured()
         self.workspace = None
         self.default_repository_id = None
         self.data_dir = Path(data_dir or APP_ROOT / ".fastlab").expanduser().resolve()
@@ -1036,6 +1045,10 @@ class FastLab:
             self.store.get_setting("agent.globalConcurrency", DEFAULT_GLOBAL_CONCURRENCY)
         )
         self.agent_gate = AgentRunGate(global_limit)
+        self.research = ResearchWorkspace(
+            self.store, model=model, model_name=model.name if model else "",
+            spawn=self._spawn, gate=self.agent_gate, shutdown=lambda: self.shutting_down,
+        )
         self._rebuild_documents()
         self.feishu = FeishuGateway(self)
         self.feishu.start()
@@ -3783,6 +3796,13 @@ class FastLabHandler(BaseHTTPRequestHandler):
     app = None
     server_version = "FastLab/0.1"
 
+    def research_owner(self):
+        if not self.app.web_accounts.enabled:
+            return "local"
+        if not getattr(self, "account", None):
+            raise KeyError("请先登录。")
+        return "user:" + self.account["user_id"]
+
     def local_http_boundary(self, mutation=False):
         if self.app.web_accounts.enabled:
             return self.app.web_accounts.guard(self, mutation)
@@ -3833,6 +3853,21 @@ class FastLabHandler(BaseHTTPRequestHandler):
                 return self.json_response(200, result, cookie="fastlab_csrf=" + self.app.fastcas_pairing.csrf + "; HttpOnly; SameSite=Strict; Path=/api")
             if path == "/api/health":
                 return self.json_response(200, self.app.health_payload())
+            if path == "/api/research":
+                return self.json_response(200, self.app.research.view(self.research_owner()))
+            if path.startswith("/api/research/versions/"):
+                ref = path.removeprefix("/api/research/versions/")
+                return self.json_response(200, self.app.research.revision(self.research_owner(), ref))
+            if path == "/api/research/report-client":
+                self.research_owner()
+                script = Path(report_experiment.__file__).read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Disposition", 'attachment; filename="report_experiment.py"')
+                self.send_header("Content-Length", str(len(script)))
+                self.end_headers()
+                self.wfile.write(script)
+                return
             if path == "/api/repositories":
                 return self.json_response(200, {"repositories": self.app.list_repositories()})
             if path == "/api/help/feishu":
@@ -3857,10 +3892,26 @@ class FastLabHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
+            if self.path == "/api/experiment-observations":
+                # This exact machine-only route never accepts a browser session.
+                if ("Origin" in self.headers or "Cookie" in self.headers
+                        or not 0 < int(self.headers.get("Content-Length", 0)) <= 8192):
+                    return self.json_response(403, {"error": "仅允许单次实验回传。"})
+                try:
+                    received = observe(self.app.store, self.headers.get("Authorization", ""),
+                                       self.read_json(), self.app.web_accounts.enabled)
+                except PermissionError:
+                    return self.json_response(403, {"error": "回传凭据不可用。"})
+                return self.json_response(200, received)
             if not self.local_http_boundary(mutation=True):
                 return
             path = self.request_path
             body = self.read_json()
+            if path.startswith("/api/research/"):
+                result = self.app.research.change(
+                    self.research_owner(), path.removeprefix("/api/research/"), body
+                )
+                return self.json_response(200, result)
             if path.startswith("/api/fastcas/"):
                 pairing = self.app.fastcas_pairing
                 if path == "/api/fastcas/pair":
@@ -3939,6 +3990,8 @@ class FastLabHandler(BaseHTTPRequestHandler):
                     result = self.app.message_subtask(subtask_id, body.get("message"))
                 return self.json_response(202, result)
             self.json_response(404, {"error": "接口不存在。"})
+        except Conflict as exc:
+            self.json_response(409, {"error": str(exc)})
         except RepositoryInitializationRequired as exc:
             self.json_response(409, {
                 "error": str(exc),
@@ -4026,7 +4079,15 @@ class FastLabHandler(BaseHTTPRequestHandler):
             raise ValueError("请求内容过大。")
         if not length:
             return {}
-        return json.loads(self.rfile.read(length).decode("utf-8"))
+        payload = self.rfile.read(length).decode("utf-8")
+        path = unquote(urlparse(self.path).path)
+        if path.startswith("/api/research/") or path == "/api/experiment-observations":
+            # Keep the submitted decimal precision. Sequence numbers and versions stay integers.
+            try:
+                return json.loads(payload, parse_float=Decimal)
+            except InvalidOperation as exc:
+                raise ValueError("实验数值超出支持范围。") from exc
+        return json.loads(payload)
 
     def json_response(self, status, payload, cookie=None):
         if (self.app.web_accounts.enabled and getattr(self, 'account', None) and self.command == 'POST'
@@ -4064,7 +4125,7 @@ class FastLabHandler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         path = urlparse(self.path).path
-        if self.command == "GET" and (path == "/api/tasks" or path.startswith("/api/tasks/")):
+        if self.command == "GET" and (path in {"/api/tasks", "/api/research"} or path.startswith("/api/tasks/")):
             return
         sys.stderr.write("[%s] %s\n" % (self.log_date_time_string(), fmt % args))
 

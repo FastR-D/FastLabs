@@ -4,7 +4,9 @@
 
 普通运行参数直接写在该 workflow 的 `runtime-env`，使用字面 `KEY=value`，不要加 shell 引号。敏感值用该文件 `runtime-secrets` 中的同名仓库 Secrets，使用 `toJSON` 保留特殊字符。SSH 五项来自 FastR-D 组织的 `FASTRD_SSH_*` Secrets；请勿把凭证写入 YAML 或构建产物。
 
-构建 job 上传同一次运行的 `release.tar.gz` 和 `manifest.json`。FastDeploy 和打包器均固定到完整提交 `9a2c51dcd63f47a0e6c8f6bb07bd22ea589abbd2`，服务器不拉源码或重新安装依赖。代码相对路径由 [FastDeploy 应用配置](https://github.com/FastR-D/FastDeploy/blob/9a2c51dcd63f47a0e6c8f6bb07bd22ea589abbd2/config/apps.json) 注入，业务数据使用其中记录的原持久化路径。
+构建 job 上传同一次运行的 `release.tar.gz` 和 `manifest.json`。FastDeploy 和打包器均固定到完整提交 `2c110299474085bca0035fc277ca6e4951981208`，服务器不拉源码或重新安装依赖。代码相对路径由 [FastDeploy 应用配置](https://github.com/FastR-D/FastDeploy/blob/2c110299474085bca0035fc277ca6e4951981208/config/apps.json) 注入，业务数据使用其中记录的原持久化路径。
+
+科研工作台的 `lab_research` 和原有的 `web_accounts.py`、`activity_telemetry.py` 一同放入 `vendor`。验证任务会解压待上传的包，检查页面、样式与模块导入。默认启用本地规则。接入可选模型前请核对数据发送范围，参见[科研工作台](research-workspace.md)。
 
 发布示例（版本号每次必须唯一）：
 

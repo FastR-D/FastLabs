@@ -4,9 +4,11 @@
 
 - Python 3.10+
 - Git
-- 已安装并登录的 Codex CLI 或 Claude CLI
+- 执行代码任务时，需要安装并登录 Codex CLI 或 Claude CLI。
 
-FastLab 只调用本机 CLI，不使用远程模型 API 或 Codex SDK，也不保存模型密钥。
+代码任务的规划、执行与验收调用本机 CLI。只使用[科研工作台](research-workspace.md)的本地规则时，无需安装 CLI、登记代码仓库或提供模型密钥。
+
+科研工作台也支持可选的远程文本模型。按 [配置示例](../fastlab.env.example) 设置 `FASTLAB_RESEARCH_MODEL_URL`、`FASTLAB_RESEARCH_MODEL` 和按需提供的 `FASTLAB_RESEARCH_MODEL_KEY`。将密钥留在服务端，切勿提交。选择文本模型后，派发和请求复核都要单独确认。请在确认前检查本次要发送的课题资料。
 
 ## macOS 与 Linux
 

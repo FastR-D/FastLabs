@@ -1,12 +1,15 @@
 {
   "package": "@fastrd/ui-foundation",
-  "version": "0.1.2",
-  "url": "https://registry.npmjs.org/@fastrd/ui-foundation/-/ui-foundation-0.1.2.tgz",
-  "sha256": "c3dabbad16980242f66db07619b161889d0ee2492daaa4aaddee1583bc7bcd0b",
+  "version": "0.5.0",
+  "url": "https://registry.npmjs.org/@fastrd/ui-foundation/-/ui-foundation-0.5.0.tgz",
+  "sha256": "c06b2048eda26af1dd289a2e0562f5fadd47882aad130c3d4db950022c153934",
   "files": {
-    "tokens.css": "fadf2cf99aa54150ff65776032c4f61b007ebe47a0051723f81afac0b397de38",
-    "controls.css": "f34fa4d48fbae9dcbf22fc7fcb1718e2b1a5cb33c36bc287805fd49b61cecbc4",
-    "color-mode.js": "596e123cf27bf280dec4cabafe98dfbcf780fbef546763c8c27a0c28e6c52f99"
+    "tokens.css": "ef848d2ac2720b44def8117048093180811bb2cdc377ee5223d571f074d0afac",
+    "controls.css": "326ed7068e5bb823a5bcac3b777046b50e407552be6d42c7440dd096b85794a8",
+    "color-mode.js": "596e123cf27bf280dec4cabafe98dfbcf780fbef546763c8c27a0c28e6c52f99",
+    "index.js": "74e0c56b34fd74d924cd530113ac85bc92a3c2cbcf1e36eb3352b154e7af22b1",
+    "LICENSE": "990afaa71e475c78b1e4aa309fe0394f618c688da68897061df620cef62abf8c",
+    "NOTICE.md": "cd5b69a05bb3fb377d853cef4cb018f90288f2eaad4778fbaa2bab673dcf5062"
   },
   "generated_by": "python web/supply_fastui.py"
 }

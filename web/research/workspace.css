@@ -1,0 +1,308 @@
+/* FastUI owns the controls, typography, density and theme. Keep the host
+   layout independent of the code workbench and the shared account dialogs. */
+.research {
+  font-variant-numeric: tabular-nums;
+  --workspace-gap: var(--fastui-space-4);
+  --workspace-inset: var(--fastui-space-6);
+}
+.research .app-shell[hidden], .research :is(.desk, #editor) [hidden] { display: none; }
+.research :where(.app-shell, #editor) :where(h1, h2, h3, p, ul, pre) { margin: 0; }
+.research :where(.app-shell, #editor) svg { flex: none; }
+.research :where(.desk, #editor) { min-width: 0; overflow-wrap: anywhere; }
+.research :where(.desk, #editor) :where(small:not([class]), .hint) {
+  color: var(--fastui-secondary);
+  font-size: var(--fastui-font-size);
+}
+.research :where(.desk, #editor) :where(h2, h3) {
+  font-size: calc(var(--fastui-font-size) + var(--fastui-space-1) / 2);
+  line-height: 1.5;
+}
+.research :where(.desk, #editor) b { font-weight: 600; }
+
+/* Shell and navigation */
+.research .app-shell {
+  display: grid;
+  grid-template-columns: clamp(13rem, 17vw, 16rem) minmax(0, 1fr);
+  min-height: 100dvh;
+}
+.rail {
+  display: flex;
+  flex-direction: column;
+  position: sticky;
+  top: 0;
+  height: 100dvh;
+  overflow-y: auto;
+  background: var(--fastui-surface);
+  border-inline-end: 1px solid var(--fastui-border);
+}
+.rail .brand, .rail-title, .sync, .tools, .agent-title, .decision,
+.headline, .sheet-head, #editor > header {
+  display: flex;
+  align-items: center;
+  gap: var(--fastui-space-2);
+}
+.rail .brand {
+  flex-wrap: wrap;
+  min-height: calc(var(--fastui-panel-header-height) + var(--fastui-space-4));
+  padding: var(--fastui-space-3);
+  font-size: calc(var(--fastui-font-size) + var(--fastui-space-1));
+}
+.rail .back { margin-top: auto; border-top: 1px solid var(--fastui-border); }
+.rail .nav-item > .fastui-badge { margin-inline-start: auto; }
+.rail-title {
+  justify-content: space-between;
+  margin-block-start: var(--fastui-space-6);
+  padding: var(--fastui-space-2) var(--fastui-space-3);
+  border-top: 1px solid var(--fastui-border);
+  color: var(--fastui-secondary);
+}
+#projects .nav-item span, #crumb {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.hue-0 svg { color: var(--fastui-focus); }
+.hue-1 svg { color: var(--fastui-ai); }
+.hue-2 svg { color: var(--fastui-success); }
+.hue-3 svg { color: var(--fastui-warning); }
+.ribbon { background: var(--fastui-surface); }
+#crumb { flex: 1; min-width: 0; }
+#crumb strong { color: var(--fastui-text); }
+
+/* Research views */
+#main-content {
+  max-width: 90rem;
+  margin-inline: auto;
+  padding: var(--workspace-inset);
+}
+#main-content:focus-visible, .tab-panel:focus-visible {
+  outline: 1px solid var(--fastui-focus);
+  outline-offset: -2px;
+}
+#main-content, .stack, .tab-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--workspace-gap);
+  min-width: 0;
+}
+.headline, .sheet-head, #editor > header { justify-content: space-between; }
+.headline, .tools, .sheet-head, .decision { flex-wrap: wrap; }
+.headline > div:first-child { flex: 1 1 20rem; min-width: 0; }
+.headline h1 {
+  font-size: calc(2 * var(--fastui-font-size));
+  line-height: 1.4;
+  text-wrap: balance;
+}
+.headline p {
+  color: var(--fastui-secondary);
+  margin-top: var(--fastui-space-1);
+}
+.split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(19rem, 1fr);
+  gap: var(--workspace-gap);
+  align-items: start;
+}
+.welcome > .fastui-card-body {
+  display: grid;
+  gap: var(--fastui-space-3);
+  padding-block: var(--fastui-space-8);
+  justify-items: center;
+  text-align: center;
+}
+.welcome h2, .focus h2 { font-size: calc(1.5 * var(--fastui-font-size)); }
+.welcome p, .agent-tile p, .observe-meta, .event time { color: var(--fastui-secondary); }
+.role-strip, .agent-grid {
+  display: grid;
+  gap: var(--workspace-gap);
+}
+.role-strip {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  padding: var(--workspace-gap);
+}
+.welcome-icon, .line-icon {
+  display: grid;
+  place-items: center;
+  color: var(--fastui-selected-text);
+  background: var(--fastui-selected);
+  border-radius: var(--fastui-radius-control);
+  width: var(--fastui-height-comfortable);
+  aspect-ratio: 1;
+  flex: none;
+}
+.welcome-icon { width: var(--fastui-rail-width); }
+.role-strip svg { color: var(--fastui-ai); }
+.line-icon.violet { background: var(--fastui-ai-soft); color: var(--fastui-ai); }
+.decision > svg { color: var(--fastui-warning); }
+.grow { flex: 1; min-width: 0; text-align: start; }
+.grow small, .grid-row small, .observe-meta small { display: block; }
+
+/* Native row buttons have browser-specific borders and fills. Only reset
+   those defaults, preserving FastUI's row separator and interaction states. */
+button:where(.line, .grid-row) {
+  background: transparent;
+  border: 0;
+  width: 100%;
+  cursor: pointer;
+  text-align: start;
+}
+:is(a,button).fastui-list-row { min-height: var(--fastui-touch-target); }
+.sheet { container-type: inline-size; }
+.sheet > .fastui-list-row:last-child {
+  border-end-start-radius: inherit;
+  border-end-end-radius: inherit;
+}
+.grid-row { display: grid; align-items: center; gap: var(--fastui-space-3); }
+.grid-row > *, .pair > *, .caps > * { min-width: 0; }
+.grid-row b { display: flex; gap: var(--fastui-space-2); align-items: center; }
+.grid-row .fastui-badge { justify-self: start; }
+.project-row { grid-template-columns: 1.3fr 1.5fr 1.4fr 1fr minmax(6rem,.7fr); }
+.delegation { grid-template-columns: 2fr 1fr .8fr minmax(6rem,.65fr); }
+.result-row { grid-template-columns: 1.6fr .8fr .8fr .8fr minmax(6rem,1fr); }
+.titles, .group-title {
+  padding: var(--fastui-space-2) var(--fastui-space-3);
+  background: var(--fastui-chrome);
+  color: var(--fastui-secondary);
+  font-weight: 600;
+  border-bottom: 1px solid var(--fastui-border);
+}
+.event { align-items: baseline; }
+.event time { white-space: nowrap; font-size: var(--fastui-font-size); }
+.chip { flex: none; white-space: nowrap; }
+
+/* Agents, evidence and reports */
+.agent-grid { grid-template-columns: repeat(auto-fit, minmax(min(18rem,100%), 1fr)); }
+.agent-tile > .fastui-card-body, .focus > .fastui-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fastui-space-3);
+}
+.agent-tile p { flex: 1; }
+.pair, .caps {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0,1fr));
+  gap: var(--fastui-space-3);
+}
+.caps b, .metrics strong { display: block; }
+.missing { color: var(--fastui-danger); }
+.delta { font-weight: 600; }
+.metrics {
+  display: flex;
+  align-items: center;
+  gap: var(--fastui-space-4);
+  flex-wrap: wrap;
+  padding: var(--fastui-space-3);
+  background: var(--fastui-chrome);
+  border-end-start-radius: inherit;
+  border-end-end-radius: inherit;
+}
+.footnote { margin: var(--fastui-space-3); }
+.metrics small:last-child { flex: 1 1 10rem; }
+.metrics strong { font-size: calc(1.5 * var(--fastui-font-size)); }
+.observe-meta { text-align: end; }
+.source { display: grid; gap: var(--fastui-space-2); padding: var(--fastui-space-4); }
+.source + .source { border-top: 1px solid var(--fastui-border); }
+.source > button { justify-self: start; }
+.report { display: grid; gap: var(--fastui-space-4); padding: var(--workspace-gap); }
+.report ul { padding-inline-start: var(--fastui-space-4); }
+.report li { white-space: pre-wrap; margin-top: var(--fastui-space-1); line-height: 1.7; }
+
+/* Dialog layout and live notices */
+#editor > header, #editor > footer {
+  background: var(--fastui-surface);
+  position: sticky;
+  z-index: 1;
+}
+#editor > header { top: 0; }
+#editor > footer { bottom: 0; flex-wrap: wrap; }
+#editor > footer:empty, #editor .error:empty { display: none; }
+#editor .fastui-modal-body { grid-template-columns: minmax(0, 1fr); }
+#editor :where(.fastui-input, .fastui-textarea, .fastui-select):not([type=checkbox]) { width: 100%; }
+#editor fieldset { max-height: 14rem; overflow: auto; }
+#editor .pick { padding-block: var(--fastui-space-1); }
+#editor pre {
+  font: var(--fastui-font-weight-code) var(--fastui-font-size)/1.65 var(--fastui-font-mono);
+  white-space: pre-wrap;
+  margin-block: var(--fastui-space-2);
+}
+.research .toast-region {
+  position: fixed;
+  bottom: var(--workspace-gap);
+  right: var(--workspace-gap);
+  max-width: min(25rem, calc(100% - 2 * var(--workspace-gap)));
+  display: grid;
+  gap: var(--fastui-space-2);
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* Tables react to their panel width, including the split project view. */
+@container (max-width: 38rem) {
+  .grid-row.titles { display: none; }
+  .project-row, .delegation { grid-template-columns: minmax(0, 1fr) auto; }
+  .project-row > span:nth-child(2) { grid-column: 1 / -1; }
+  .project-row small { display: inline; margin-inline-start: var(--fastui-space-2); }
+  .project-row > span:nth-child(3)::before { content: "下一步　"; color: var(--fastui-secondary); }
+  .result-row { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .result-row > span:first-child { grid-column: 1 / 3; }
+  .grid-row > .fastui-badge { grid-column: -2; grid-row: 1; justify-self: end; }
+  .result-row > span:nth-child(2)::before { content: "基线"; }
+  .result-row > span:nth-child(3)::before { content: "实验值"; }
+  .result-row > span:nth-child(4)::before { content: "差值"; }
+  .result-row > span:nth-child(n+2)::before {
+    display: block;
+    font-weight: var(--fastui-font-weight);
+    font-size: var(--fastui-font-size);
+    color: var(--fastui-secondary);
+  }
+  .event { flex-direction: column; gap: var(--fastui-space-1); }
+  .observe { flex-wrap: wrap; }
+  .observe-meta { order: 3; width: 100%; display: flex; gap: var(--fastui-space-2); }
+}
+@media (max-width: 68rem) {
+  .split { grid-template-columns: minmax(0, 1fr); }
+  .role-strip { grid-template-columns: repeat(3,minmax(0, 1fr)); }
+}
+@media (max-width: 52rem) {
+  .research { --workspace-inset: var(--fastui-space-4); }
+  .research .app-shell { display: block; }
+  .rail {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    height: auto;
+    position: static;
+    overflow: visible;
+    border-inline-end: none;
+  }
+  .rail .brand .rd-account-menu { margin-inline-start: 0; }
+  .rail #projects { display: none; }
+  .rail #nav { display: grid; grid-template-columns: repeat(5, minmax(0,1fr)); grid-column: 1 / -1; }
+  .rail .back { grid-row: 1; grid-column: 2; border-top: 0; margin: 0; }
+  .rail #nav .nav-item {
+    display: grid;
+    grid-auto-flow: column;
+    justify-content: center;
+    justify-items: center;
+    grid-template-rows: var(--fastui-height-xs) auto;
+    gap: var(--fastui-space-1);
+    white-space: nowrap;
+    padding-inline: 0;
+    border-bottom: 1px solid var(--fastui-border);
+    font-size: var(--fastui-font-size);
+  }
+  .rail #nav .nav-item > span { grid-row: 2; grid-column: 1 / -1; }
+  .rail #nav .nav-item:has(.fastui-badge) { grid-template-columns: auto auto; }
+}
+@media (max-width: 40rem) {
+  .research { --workspace-inset: var(--fastui-space-3); --workspace-gap: var(--fastui-space-3); }
+  .pair { grid-template-columns: minmax(0, 1fr); }
+  .role-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .decision .grow { flex-basis: 70%; }
+  .decision button { margin-inline-start: auto; }
+  .sync span { display: none; }
+}
+@media (max-height: 40rem) {
+  /* Leave room to scroll and reach form fields behind a soft keyboard. */
+  #editor > header, #editor > footer { position: static; }
+}
