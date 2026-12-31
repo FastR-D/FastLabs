@@ -92,6 +92,16 @@ else:
     match = re.search(r"子任务 ID：?(S\d+)", prompt)
     key = match.group(1) if match else "S1"
     trace({"event": "start", "key": key})
+    trace_path = os.environ.get("FASTLAB_FAKE_TRACE")
+    if trace_path and key in {"S1", "S2"}:
+        marker = Path(trace_path)
+        marker.with_suffix("." + key).touch()
+        peer = marker.with_suffix(".S2" if key == "S1" else ".S1")
+        deadline = time.monotonic() + 8
+        while not peer.exists():
+            if time.monotonic() >= deadline:
+                raise TimeoutError("The other independent worker did not start")
+            time.sleep(0.01)
     delay = float(os.environ.get("FASTLAB_FAKE_DELAY", "0"))
     if delay:
         time.sleep(delay)

@@ -12,6 +12,8 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen, build_opener, HTTPCookieProcessor
 from http.cookiejar import CookieJar
 
+import pytest
+
 from agent_adapter import (
     ClaudeCLIAdapter, ClaudePlanner, CodexCLIAdapter, CodexPlanner,
     PlannerError, parse_json_object, validate_json_schema,
@@ -209,6 +211,29 @@ class FastLabIntegrationTests(unittest.TestCase):
         self.assertEqual(delivered["status"], "completed")
         self.assertEqual(delivered["delivered_commit"], git(self.repo, "rev-parse", "main"))
         self.assertTrue((self.repo / "result-S1.txt").is_file())
+
+    def test_delivery_rechecks_changed_integration_even_when_target_is_unchanged(self):
+        task = self.prepare_task()
+        self.app.start_task(task["id"])
+        dirty = self.repo / "dirty.txt"
+        dirty.write_text("user edit", encoding="utf-8")
+        attention = self.wait_for_status(task["id"], "needs_attention")
+        integration = Path(attention["integration_worktree"])
+        git(integration, "-c", "user.name=Test", "-c", "user.email=test@fastlab.local",
+            "commit", "--allow-empty", "-m", "integration changed after verification")
+        new_head = git(integration, "rev-parse", "HEAD")
+        self.assertNotEqual(new_head, attention["plan"]["verificationCommit"])
+        dirty.unlink()
+        with patch.object(self.app, "_spawn") as spawn:
+            rechecking = self.app.deliver_task(task["id"])
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), attention["base_commit"])
+        self.assertEqual(rechecking["status"], "verifying")
+        self.assertNotIn("verification", rechecking["plan"])
+        spawn.assert_called_once_with(self.app._verify_task, task["id"])
+        self.app._verify_task(task["id"])
+        completed = self.app.task_payload(task["id"])
+        self.assertEqual(completed["plan"]["verificationCommit"], new_head)
+        self.assertEqual(completed["delivered_commit"], new_head)
 
     def test_delivery_reconciles_new_target_commit_and_reverifies(self):
         task = self.prepare_task()
@@ -669,7 +694,8 @@ class FastLabIntegrationTests(unittest.TestCase):
     def test_independent_subtasks_really_overlap_in_separate_worktrees(self):
         task = self.prepare_task(concurrency=2)
         self.adapter.calls.clear()
-        os.environ["FASTLAB_FAKE_DELAY"] = "0.28"
+        # Wait for both workers even when creating the second worktree takes longer.
+        self.adapter.worker_barrier = threading.Barrier(2)
         self.app.start_task(task["id"])
         self.wait_for_status(task["id"], "completed")
         calls = {call["key"].rsplit(":", 1)[-1]: call for call in self.adapter.calls
@@ -694,7 +720,7 @@ class FastLabIntegrationTests(unittest.TestCase):
         )
         trace = self.root / "process-trace.jsonl"
         os.environ["FASTLAB_FAKE_TRACE"] = str(trace)
-        os.environ["FASTLAB_FAKE_DELAY"] = "0.35"
+        # Both CLI workers signal their start beside the trace before either exits.
         task = self.prepare_task(concurrency=2)
         self.app.start_task(task["id"])
         self.wait_for_status(task["id"], "completed")
@@ -715,7 +741,7 @@ class FastLabIntegrationTests(unittest.TestCase):
         first = self.prepare_task("First", 4)
         second = self.prepare_task("Second", 4)
         self.adapter.max_active = 0
-        os.environ["FASTLAB_FAKE_DELAY"] = "0.18"
+        self.adapter.worker_barrier = threading.Barrier(2)
         self.app.start_task(first["id"])
         self.app.start_task(second["id"])
         first = self.wait_for_status(first["id"], {"completed", "needs_attention"})
@@ -746,12 +772,9 @@ class FastLabIntegrationTests(unittest.TestCase):
         git(self.repo, "branch", "user-keep")
         task = self.prepare_task()
         os.environ["FASTLAB_FAKE_DELAY"] = "2"
+        self.adapter.worker_barrier = threading.Barrier(3)
         self.app.start_task(task["id"])
-        deadline = time.time() + 5
-        while time.time() < deadline:
-            if any(item["status"] == "running" for item in self.app.task_payload(task["id"])["subtasks"]):
-                break
-            time.sleep(0.05)
+        self.adapter.worker_barrier.wait(timeout=8)
         self.app.cancel_task(task["id"])
         cancelled = self.wait_for_status(task["id"], "cancelled")
         self.assertTrue(all(item["status"] in {"cancelled", "succeeded"}
@@ -990,11 +1013,10 @@ class PlannerBackendTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="fastlab-missing-cli-") as folder:
             root = Path(folder)
             repo = initialize_repo(root / "repo")
-            with patch.dict(os.environ, {
-                "FASTLAB_PLANNER_BACKEND": "codex",
-                "FASTLAB_CODEX_BIN": str(root / "missing-codex"),
-                "FASTLAB_CLAUDE_BIN": str(root / "missing-claude"),
-            }, clear=False):
+            with pytest.MonkeyPatch.context() as env:
+                env.setenv("FASTLAB_PLANNER_BACKEND", "codex")
+                env.setenv("FASTLAB_CODEX_BIN", str(root / "missing-codex"))
+                env.setenv("FASTLAB_CLAUDE_BIN", str(root / "missing-claude"))
                 app = FastLab(repo, root / "data")
                 try:
                     self.assertTrue(app.health_payload()["ok"])
@@ -1007,7 +1029,9 @@ class PlannerBackendTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="fastlab-invalid-planner-") as folder:
             root = Path(folder)
             repo = initialize_repo(root / "repo")
-            with patch.dict(os.environ, {"FASTLAB_PLANNER_BACKEND": "not-a-backend"}, clear=False):
+            # Restoring all of os.environ can drop empty Git config values on Windows.
+            with pytest.MonkeyPatch.context() as env:
+                env.setenv("FASTLAB_PLANNER_BACKEND", "not-a-backend")
                 with self.assertRaisesRegex(ValueError, "codex 或 claude"):
                     FastLab(repo, root / "data", codex_bin=FAKE_CODEX)
 
@@ -1144,10 +1168,23 @@ class ValidationTests(unittest.TestCase):
             init = next(item for item in payloads if item.get("type") == "system")
             self.assertEqual(init["permissionMode"], "auto")
             self.assertFalse(init["dangerousBypass"])
-            self.assertTrue(init["settings"]["sandbox"]["enabled"])
-            self.assertFalse(
-                init["settings"]["sandbox"]["allowUnsandboxedCommands"]
+            sandbox = {"enabled": True, "allowUnsandboxedCommands": False}
+            if os.name == "nt":
+                self.assertIsNone(init["settings"])
+            else:
+                self.assertEqual(init["settings"]["sandbox"], sandbox)
+
+            explicit = ClaudeCLIAdapter(str(FAKE_CLAUDE), sandbox_bash=True)
+            sandbox_events = []
+            code, _, _ = explicit.run(
+                "claude-sandbox", folder, "子任务 ID：S9\n允许写入范围：整个仓库",
+                "workspace_write",
+                on_event=lambda kind, message, payload: sandbox_events.append(payload),
             )
+            self.assertEqual(code, 0)
+            configured = next(item for item in sandbox_events if item.get("type") == "system")
+            self.assertFalse(configured["dangerousBypass"])
+            self.assertEqual(configured["settings"]["sandbox"], sandbox)
             code, resumed, _ = adapter.run(
                 "claude-resume", folder, "子任务 ID：S8\n允许写入范围：整个仓库",
                 "workspace_write", resume_session=session,

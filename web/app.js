@@ -217,7 +217,7 @@ function subtaskCard(task, item) {
   const revisable = item.status === "succeeded"
     && ["needs_attention", "failed", "cancelled"].includes(task.status)
     && !task.cleaned_at && item.worktree;
-  const resumable = !task.cleaned_at && item.worktree && item.session_id
+  const resumable = task.status !== "verifying" && !task.cleaned_at && item.worktree && item.session_id
     && !["running", "pending"].includes(item.status);
   const snap = item.executor_snapshot || {};
   const selectedModel = item.model || snap.model || "";
@@ -271,8 +271,7 @@ function renderTask(task) {
   const verification = task.plan?.verification || {};
   const verificationResults = verification.results || [];
   const manualVerificationAllowed = task.status === "needs_attention"
-    && verificationResults.some((item) => item.status === "unclear")
-    && !verificationResults.some((item) => item.status === "failed")
+    && verification.manualReviewAllowed === true
     && allSubtasksSucceeded;
   const ready = task.subtasks.length && task.subtasks.every((item) => item.executor) && verifier.executor;
   const actionButtons = [];

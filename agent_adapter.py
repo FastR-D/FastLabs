@@ -17,6 +17,12 @@ VERIFY_CAPABILITY = "verify"
 SKILLS_CAPABILITY = "skills"
 
 
+def child_environment():
+    """Keep CLI authentication and tool settings, excluding FastLab service credentials."""
+    private = {"FEISHU_APP_SECRET", "FASTLAB_WEB_FASTCAS_CLIENT_SECRET", "FASTLAB_ADMIN_PASSWORD"}
+    return {key: value for key, value in os.environ.items() if key not in private}
+
+
 class PlannerError(RuntimeError):
     """A safe, user-facing planner failure."""
 
@@ -289,6 +295,7 @@ def _terminate_process(process):
         except subprocess.TimeoutExpired:
             subprocess.run(
                 ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                env=child_environment(),
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 check=False,
@@ -404,6 +411,7 @@ class CodexCLIAdapter(AgentAdapter):
         ) if skills else ""
         process = subprocess.Popen(
             command, cwd=str(cwd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            env=child_environment(),
             stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
             bufsize=1, **_process_group_options()
         )
@@ -578,6 +586,7 @@ class ClaudeCLIAdapter(AgentAdapter):
         try:
             completed = subprocess.run(
                 self.command_prefix + ["--help"],
+                env=child_environment(),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -690,6 +699,7 @@ class ClaudeCLIAdapter(AgentAdapter):
         process = subprocess.Popen(
             command,
             cwd=str(cwd),
+            env=child_environment(),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,

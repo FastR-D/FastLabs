@@ -26,6 +26,7 @@ class FakeAgentAdapter(AgentAdapter):
         self.active = set()
         self.max_active = 0
         self.lock = threading.Lock()
+        self.worker_barrier = None
 
     def run(self, key, cwd, prompt, sandbox, schema=None, resume_session=None,
             on_event=None, model=None, effort=None, skills=None,
@@ -43,6 +44,8 @@ class FakeAgentAdapter(AgentAdapter):
             self.active.add(key)
             self.max_active = max(self.max_active, len(self.active))
         try:
+            if self.worker_barrier is not None and key.startswith("subtask-") and key.endswith((":S1", ":S2")):
+                self.worker_barrier.wait(timeout=8)
             if on_event:
                 on_event("thread.started", "Codex 已连接", {"thread_id": thread_id})
                 on_event("turn.started", "开始", {"type": "turn.started"})

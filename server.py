@@ -34,6 +34,7 @@ from agent_adapter import (
     RESUME_CAPABILITY,
     VERIFY_CAPABILITY,
     WRITE_CAPABILITY,
+    child_environment,
 )
 from feishu_gateway import FeishuGateway
 from feishu_help import help_payload as feishu_help_payload
@@ -60,6 +61,12 @@ TASK_STATES = {
 }
 SUBTASK_STATES = {"pending", "running", "succeeded", "failed", "blocked", "cancelled"}
 LOCAL_ENV_KEYS = {
+    "FASTLAB_PUBLIC_URL",
+    "FASTLAB_WEB_FASTCAS_ISSUER",
+    "FASTLAB_WEB_FASTCAS_CLIENT_ID",
+    "FASTLAB_WEB_FASTCAS_CLIENT_SECRET",
+    "FASTLAB_ADMIN_EMAIL",
+    "FASTLAB_ADMIN_PASSWORD",
     "FEISHU_APP_ID",
     "FEISHU_APP_SECRET",
     "FASTLAB_FEISHU_ALLOWED_OPEN_IDS",
@@ -243,22 +250,21 @@ class AgentRunGate:
             self.condition.notify_all()
 
     def acquire(self, cancelled):
-        token = {"id": object()}
+        token = object()
         with self.condition:
             self.waiters.append(token)
-            while True:
-                if cancelled():
-                    try:
-                        self.waiters.remove(token)
-                    except ValueError:
-                        pass
-                    self.condition.notify_all()
-                    raise AgentRunCancelled("Agent 运行在排队期间被取消。")
-                if self.waiters[0] is token and self.active < self.limit:
-                    self.waiters.remove(token)
-                    self.active += 1
-                    return
-                self.condition.wait(timeout=0.1)
+            try:
+                while True:
+                    if cancelled():
+                        raise AgentRunCancelled("Agent 运行在排队期间被取消。")
+                    if self.waiters[0] is token and self.active < self.limit:
+                        self.active += 1
+                        return
+                    self.condition.wait(timeout=0.1)
+            finally:
+                # A failed cancellation probe must not strand the queue head.
+                self.waiters.remove(token)
+                self.condition.notify_all()
 
     def release(self):
         with self.condition:
@@ -276,6 +282,40 @@ class AgentRunGate:
                 "queued": len(self.waiters),
                 "limit": self.limit,
             }
+
+
+def checked_verification(plan):
+    """Derive both decisions from the actual criteria, including on older tasks."""
+    raw = plan.get("verification")
+    criteria = plan.get("acceptance")
+    if not (
+        isinstance(raw, dict) and isinstance(raw.get("passed"), bool)
+        and isinstance(raw.get("results"), list)
+        and isinstance(criteria, list) and criteria
+        and all(isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"]
+                for item in criteria + raw["results"])
+    ):
+        return {"passed": False, "manualReviewAllowed": False, "results": [],
+                "summary": "验收记录格式无效，请重新验收。"}
+    expected = {item["id"] for item in criteria}
+    results = raw["results"]
+    complete = (
+        len(expected) == len(criteria) == len(results)
+        and expected == {item["id"] for item in results}
+        and all(item.get("status") in ("passed", "failed", "unclear")
+                and isinstance(item.get("evidence"), str) for item in results)
+    )
+    passed = complete and raw["passed"] and all(item["status"] == "passed" for item in results)
+    reviewable = (
+        complete and any(item["status"] == "unclear" for item in results)
+        and not any(item["status"] == "failed" for item in results)
+    )
+    checked = {**raw, "passed": passed, "manualReviewAllowed": reviewable}
+    if not complete:
+        checked["summary"] = "验收分项缺失、重复或无效，请重新验收。"
+    elif raw["passed"] and not passed:
+        checked["summary"] = "验收总评与分项不一致，请核对分项结果。"
+    return checked
 
 
 class Store:
@@ -1108,7 +1148,7 @@ class FastLab:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 timeout=timeout,
-                env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+                env={**child_environment(), "GIT_TERMINAL_PROMPT": "0"},
             )
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError("Git 命令超时。") from exc
@@ -2157,9 +2197,22 @@ class FastLab:
                 if task["cancel_requested"]:
                     self._finish_cancel(task)
                     return
+                if task["status"] != "running":
+                    return
                 subtasks = task["subtasks"]
                 running = [item for item in subtasks if item["status"] == "running"]
                 if subtasks and all(item["status"] == "succeeded" for item in subtasks):
+                    # A follow-up may have queued work since the scheduler's snapshot.
+                    with self._task_lock(task_id):
+                        current = self.require_task(task_id)
+                        if current["status"] != "running" or current["cancel_requested"]:
+                            return
+                        if any(item["status"] != "succeeded" for item in current["subtasks"]):
+                            continue
+                        self._transition_task(
+                            task_id, "verifying", "task.verifying",
+                            "所有子任务已合并，开始最终验收。"
+                        )
                     self._verify_task(task_id)
                     return
                 status_by_key = {item["plan_key"]: item["status"] for item in subtasks}
@@ -2235,6 +2288,15 @@ class FastLab:
                 task_id, "failed", "task.error", "调度失败：%s" % compact_error(exc),
                 error=compact_error(exc),
             )
+        finally:
+            # A retry can see this worker as alive just after it decided to exit.
+            # Release our slot before checking for work queued during that window.
+            with self.scheduler_lock:
+                owner = self.schedulers.get(task_id) is threading.current_thread()
+                if owner:
+                    self.schedulers.pop(task_id)
+            if owner and (self.store.get_task(task_id) or {}).get("status") == "running":
+                self._ensure_scheduler(task_id)
 
     def _prepare_subtask(self, task, subtask):
         if subtask.get("worktree") and Path(subtask["worktree"]).exists():
@@ -2532,24 +2594,14 @@ class FastLab:
                     check=False,
                 ).returncode == 0
 
-            if current_commit == integration_commit:
-                delivered_commit = current_commit
-            elif is_ancestor(current_commit, integration_commit):
-                # The target has not diverged from the integration result. A
-                # non-base target may be left by an earlier reconciliation; do
-                # not deliver it until the current integration HEAD was verified.
-                verified_commit = str(
-                    (task.get("plan") or {}).get("verificationCommit") or ""
-                )
-                if (
-                    current_commit != task.get("base_commit")
-                    and verified_commit != integration_commit
-                ):
+            if is_ancestor(current_commit, integration_commit):
+                # The integration branch can move even if the target stays put.
+                if (task.get("plan") or {}).get("verificationCommit") != integration_commit:
                     raise DeliveryReverificationRequired(
-                        "目标分支的新提交已合入任务结果，正在重新验收。"
+                        "当前任务集成提交没有对应的验收记录，正在重新验收。"
                     )
                 result = self._git(
-                    ["merge", "--ff-only", integration_branch],
+                    ["merge", "--ff-only", integration_commit],
                     cwd=workspace,
                     check=False,
                 )
@@ -2707,10 +2759,17 @@ class FastLab:
 
     def _verify_task(self, task_id):
         task = self.require_task(task_id)
-        if task["status"] != "verifying":
-            self._transition_task(
-                task_id, "verifying", "task.verifying", "所有子任务已合并，开始最终验收。"
-            )
+        if task["status"] != "verifying" or task["cancel_requested"]:
+            return
+
+        def dispatches(snapshot):
+            return {item["id"]: item.get("dispatch_id") for item in snapshot["subtasks"]}
+
+        def still_verifying(current):
+            # A cancelled task may already be verifying a new run of the same subtasks.
+            return (current["status"] == "verifying" and not current["cancel_requested"]
+                    and dispatches(current) == dispatches(task))
+
         criteria = "\n".join(
             "- %s: %s" % (item["id"], item["criterion"])
             for item in task["plan"]["acceptance"]
@@ -2767,7 +2826,6 @@ class FastLab:
                 )
             finally:
                 self._remove_verification_worktree(task, verification_worktree)
-            self.store.update_task(task_id, verifier_thread_id=session_id)
             if code:
                 detail = compact_error(final, 800)
                 raise RuntimeError(
@@ -2775,18 +2833,17 @@ class FastLab:
                     % (code, (" 原因：%s" % detail) if detail else "")
                 )
             verification = self.parse_json_result(final)
-            expected = {item["id"] for item in task["plan"]["acceptance"]}
-            actual = {str(item.get("id")) for item in verification.get("results", [])}
-            passed = bool(verification.get("passed")) and expected == actual and all(
-                item.get("status") == "passed" for item in verification.get("results", [])
-            )
             with self._task_lock(task_id):
                 current_task = self.require_task(task_id)
+                if not still_verifying(current_task):
+                    return
                 plan = dict(current_task.get("plan") or {})
+                verification = checked_verification({**plan, "verification": verification})
                 plan["verification"] = verification
                 plan["verificationCommit"] = verified_commit
-                self.store.update_task(task_id, plan_json=json.dumps(plan, ensure_ascii=False))
-                if not passed:
+                self.store.update_task(task_id, plan_json=json.dumps(plan, ensure_ascii=False),
+                                       verifier_thread_id=session_id)
+                if not verification["passed"]:
                     self._transition_task(
                         task_id, "needs_attention", "task.attention",
                         "最终验收未通过，请查看验收证据。",
@@ -2834,11 +2891,10 @@ class FastLab:
                                 },
                             )
         except Exception as exc:
-            if self.require_task(task_id)["cancel_requested"]:
-                self._transition_task(
-                    task_id, "cancelled", "task.cancelled", "任务已取消。"
-                )
-            else:
+            with self._task_lock(task_id):
+                current = self.require_task(task_id)
+                if not still_verifying(current):
+                    return
                 self._transition_task(
                     task_id, "needs_attention", "task.error",
                     "最终验收失败：%s" % compact_error(exc), error=compact_error(exc)
@@ -2855,7 +2911,12 @@ class FastLab:
         if not task["subtasks"] or any(item["status"] != "succeeded" for item in task["subtasks"]):
             raise ValueError("只有全部子任务成功后才能重新验收。")
         self._verification_workspace(task)
-        self.store.update_task(task_id, error=None, cancel_requested=0)
+        # A failed or interrupted retry cannot retain a prior authorization to deliver.
+        plan = dict(task.get("plan") or {})
+        plan.pop("verification", None)
+        plan.pop("verificationCommit", None)
+        self.store.update_task(task_id, plan_json=json.dumps(plan, ensure_ascii=False),
+                               error=None, cancel_requested=0)
         self._transition_task(
             task_id, "verifying", "task.verifying", "用户要求重新执行最终验收。"
         )
@@ -2875,13 +2936,13 @@ class FastLab:
             ):
                 raise ValueError("子任务尚未全部成功，不能人工确认验收。")
             plan = dict(task.get("plan") or {})
-            verification = dict(plan.get("verification") or {})
+            verification = checked_verification(plan)
             results = [dict(item) for item in verification.get("results", [])]
-            if not results or any(item.get("status") == "failed" for item in results):
+            if any(item.get("status") == "failed" for item in results):
                 raise ValueError("存在明确失败项，不能用人工确认覆盖；请先修复后重试。")
+            if not verification["manualReviewAllowed"]:
+                raise ValueError("仅可确认验收分项完整且含不确定项的任务，请重新验收。")
             unclear = [item for item in results if item.get("status") == "unclear"]
-            if not unclear:
-                raise ValueError("当前验收没有可人工确认的不确定项。")
             for item in unclear:
                 item["agentStatus"] = "unclear"
                 item["status"] = "passed"
@@ -2890,6 +2951,7 @@ class FastLab:
                 )
             verification.update({
                 "passed": True,
+                "manualReviewAllowed": False,
                 "summary": "自动验收未发现明确失败；用户已完成人工运行时验收：%s" % evidence,
                 "results": results,
                 "manualReview": {"evidence": evidence, "confirmedAt": utc_now()},
@@ -2917,8 +2979,8 @@ class FastLab:
     def deliver_task(self, task_id):
         with self._task_lock(task_id):
             task = self.require_task(task_id)
-            verification = (task.get("plan") or {}).get("verification") or {}
-            if not verification.get("passed"):
+            if (task["status"] not in {"completed", "needs_attention"}
+                    or not checked_verification(task.get("plan") or {})["passed"]):
                 raise ValueError("只有最终验收通过的任务可以交付。")
             if not task["subtasks"] or any(
                 item["status"] != "succeeded" for item in task["subtasks"]
@@ -2967,7 +3029,7 @@ class FastLab:
                 raise ValueError("任务仍在运行，请先停止任务。")
             deleted_branches = self._cleanup_task_git(task_id)
             refreshed = self.require_task(task_id)
-            verification = (refreshed.get("plan") or {}).get("verification") or {}
+            verification = checked_verification(refreshed.get("plan") or {})
             if refreshed.get("delivered_commit") and verification.get("passed"):
                 self._transition_task(
                     task_id, "completed", "task.cleaned",
@@ -3014,17 +3076,19 @@ class FastLab:
         return self.task_payload(task_id)
 
     def _finish_cancel(self, task):
-        current = self.require_task(task["id"])
-        if current["status"] == "cancelled":
-            return
-        for item in current["subtasks"]:
-            if item["status"] in {"pending", "running", "blocked"}:
-                self._update_subtask_state(
-                    task["id"], item["id"], status="cancelled", error="用户取消任务。"
-                )
-        self._transition_task(
-            task["id"], "cancelled", "task.cancelled", "任务已取消。"
-        )
+        # Both the scheduler and the cancellation worker can reach this point.
+        with self._task_lock(task["id"]):
+            current = self.require_task(task["id"])
+            if not current["cancel_requested"] or current["status"] == "cancelled":
+                return
+            for item in current["subtasks"]:
+                if item["status"] in {"pending", "running", "blocked"}:
+                    self._update_subtask_state(
+                        task["id"], item["id"], status="cancelled", error="用户取消任务。"
+                    )
+            self._transition_task(
+                task["id"], "cancelled", "task.cancelled", "任务已取消。"
+            )
 
     @staticmethod
     def _terminate_process(process, platform=None):
@@ -3044,6 +3108,7 @@ class FastLab:
             except subprocess.TimeoutExpired:
                 subprocess.run(
                     ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                    env=child_environment(),
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     check=False,
@@ -3180,6 +3245,7 @@ class FastLab:
             dispatch_id = uuid.uuid4().hex
             plan = dict(current.get("plan") or {})
             plan.pop("verification", None)
+            plan.pop("verificationCommit", None)
             self.store.update_task(
                 task["id"], cancel_requested=0,
                 plan_json=json.dumps(plan, ensure_ascii=False),
@@ -3375,7 +3441,11 @@ class FastLab:
             raise ValueError("该子任务没有记录执行器。")
         self._executor_adapter(executor, RESUME_CAPABILITY)
         with self._task_lock(task["id"]):
-            current = self.require_task(task["id"])
+            current, subtask = self.require_subtask(subtask_id)
+            if current["status"] == "verifying":
+                raise ValueError("正在最终验收，请等待验收结束后再追加指令。")
+            if current.get("cleaned_at") or subtask["status"] in {"running", "pending"}:
+                raise ValueError("子任务状态已变化，请刷新后重试。")
             if current.get("delivered_commit"):
                 workspace = self._resolve_workspace(current["workspace"])
                 branch = self._git(
@@ -3405,7 +3475,11 @@ class FastLab:
                 pending_message=message,
                 dispatch_id=None,
             )
-            self.store.update_task(task["id"], cancel_requested=0)
+            plan = dict(current.get("plan") or {})
+            plan.pop("verification", None)
+            plan.pop("verificationCommit", None)
+            self.store.update_task(task["id"], cancel_requested=0,
+                                   plan_json=json.dumps(plan, ensure_ascii=False))
             self._transition_task(
                 task["id"], "running", "subtask.message", "已向 %s 追加指令。" % subtask["title"],
                 subtask_id=subtask_id,
@@ -3447,6 +3521,9 @@ class FastLab:
 
     @staticmethod
     def _public_task(task):
+        plan = task.get("plan") or {}
+        if "verification" in plan:
+            task["plan"] = {**plan, "verification": checked_verification(plan)}
         task["role_settings"] = {
             role: {
                 key: value for key, value in setting.items()
@@ -3623,7 +3700,7 @@ class FastLab:
             cleanup="已清理" if task.get("cleaned_at") else "保留中",
             rows="\n".join(rows) if task["subtasks"] else "计划生成中。",
         )
-        verification = plan.get("verification") or {}
+        verification = checked_verification(plan) if "verification" in plan else {}
         result_map = {str(item.get("id")): item for item in verification.get("results", [])}
         acceptance_lines = []
         for item in plan.get("acceptance", []):
@@ -3735,11 +3812,16 @@ class FastLabHandler(BaseHTTPRequestHandler):
                 return False
         return True
 
+    @property
+    def request_path(self):
+        """Use the same once-decoded path for authorization and dispatch."""
+        return unquote(urlparse(self.path).path)
+
     def do_GET(self):
         try:
             if not self.local_http_boundary():
                 return
-            path = unquote(urlparse(self.path).path)
+            path = self.request_path
             if path == "/api/auth/info":
                 return self.json_response(200, {"enabled": False, "registration": False})
             if path == "/api/fastcas/status":
@@ -3777,7 +3859,7 @@ class FastLabHandler(BaseHTTPRequestHandler):
         try:
             if not self.local_http_boundary(mutation=True):
                 return
-            path = unquote(urlparse(self.path).path)
+            path = self.request_path
             body = self.read_json()
             if path.startswith("/api/fastcas/"):
                 pairing = self.app.fastcas_pairing
@@ -3876,7 +3958,7 @@ class FastLabHandler(BaseHTTPRequestHandler):
         try:
             if not self.local_http_boundary(mutation=True):
                 return
-            path = unquote(urlparse(self.path).path)
+            path = self.request_path
             body = self.read_json()
             if path == "/api/settings/executors":
                 return self.json_response(200, self.app.update_executor_settings(body))
@@ -3919,7 +4001,7 @@ class FastLabHandler(BaseHTTPRequestHandler):
         try:
             if not self.local_http_boundary(mutation=True):
                 return
-            path = unquote(urlparse(self.path).path)
+            path = self.request_path
             match = re.fullmatch(r"/api/tasks/([a-f0-9]+)/events", path)
             if match:
                 return self.json_response(200, self.app.clear_task_logs(match.group(1)))
@@ -3948,9 +4030,9 @@ class FastLabHandler(BaseHTTPRequestHandler):
 
     def json_response(self, status, payload, cookie=None):
         if (self.app.web_accounts.enabled and getattr(self, 'account', None) and self.command == 'POST'
-                and urlparse(self.path).path.startswith('/api/tasks') and 200 <= status < 300):
+                and self.request_path.startswith('/api/tasks') and 200 <= status < 300):
             self.app.web_accounts.own_task(self.account, payload)
-            if urlparse(self.path).path == '/api/tasks':
+            if self.request_path == '/api/tasks':
                 self.app.web_accounts.record_activity(self.account, 'tasks_created', resource_id=str(payload.get('id', '')))
         encoded = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
         self.send_response(status)
